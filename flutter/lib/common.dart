@@ -75,7 +75,7 @@ var isMobile = isAndroid || isIOS;
 ///
 /// Desktop/window-manager features remain strictly gated on [isMacOS] /
 /// [isDesktop].
-bool get useVibeGlassUi => isMacOS || isIOS;
+bool get useVibeGlassUi => isMacOS || isIOS || isAndroid;
 var version = '';
 var appBuildNumber = 0;
 int androidVersion = 0;
@@ -1193,7 +1193,6 @@ class CustomAlertDialog extends StatelessWidget {
       if (!scopeNode.hasFocus) scopeNode.requestFocus();
     });
     bool tabTapped = false;
-    if (isAndroid) gFFI.invokeMethod("enable_soft_keyboard", true);
 
     return FocusScope(
       node: scopeNode,
@@ -2970,7 +2969,7 @@ connect(BuildContext context, String id,
             ),
           ),
         );
-      } else if (isIOS) {
+      } else if (isIOS || isAndroid) {
         Navigator.push(
           context,
           MaterialPageRoute(

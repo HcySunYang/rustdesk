@@ -56,6 +56,7 @@ const DISCOVER_FLAG_ACCEPTING_INCOMING: u8 = 1 << 0;
 pub const OS_CODE_UNKNOWN: u8 = 0;
 pub const OS_CODE_MACOS: u8 = 1;
 pub const OS_CODE_IOS: u8 = 2;
+pub const OS_CODE_ANDROID: u8 = 3;
 
 lazy_static! {
     static ref GLOBAL_DISCOVERY_STATE: TailscaleDiscoveryState = TailscaleDiscoveryState::new();
@@ -74,7 +75,11 @@ pub fn local_os_code() -> u8 {
     {
         OS_CODE_IOS
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(target_os = "android")]
+    {
+        OS_CODE_ANDROID
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
     {
         OS_CODE_UNKNOWN
     }
@@ -84,6 +89,7 @@ pub fn os_code_to_str(code: u8) -> &'static str {
     match code {
         OS_CODE_MACOS => "macos",
         OS_CODE_IOS => "ios",
+        OS_CODE_ANDROID => "android",
         _ => "unknown",
     }
 }
@@ -1173,5 +1179,14 @@ mod tests {
         assert_eq!(found[0].os, "macos");
         assert!(found[0].accepting_incoming);
         assert_eq!(found[0].path, TailscalePeerPath::Direct);
+    }
+
+    #[test]
+    fn os_code_maps_android_correctly() {
+        assert_eq!(OS_CODE_ANDROID, 3);
+        assert_eq!(os_code_to_str(OS_CODE_ANDROID), "android");
+        assert_eq!(os_code_to_str(OS_CODE_MACOS), "macos");
+        assert_eq!(os_code_to_str(OS_CODE_IOS), "ios");
+        assert_eq!(os_code_to_str(OS_CODE_UNKNOWN), "unknown");
     }
 }

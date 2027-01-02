@@ -252,11 +252,14 @@ class VibeDeviceItem {
 
   static final RegExp _redundantMacOsPrefix =
       RegExp(r'^macos\s*/\s*(?=mac\s*os\b)', caseSensitive: false);
+  static final RegExp _redundantAndroidPrefix =
+      RegExp(r'^android\s*/\s*(?=android\b)', caseSensitive: false);
   static final RegExp _macOsCasePattern =
       RegExp(r'\bmac\s*os\b', caseSensitive: false);
 
   /// Real metadata summary line combining only non-empty observed fields,
-  /// cleaning redundant raw platform prefixes such as `macos / MacOS 15.7.9`.
+  /// cleaning redundant raw platform prefixes such as `macos / MacOS 15.7.9`
+  /// and `android / Android 15 (API 35)`.
   String get metadataLine {
     final parts = <String>[];
     var cleanedOs = os.trim();
@@ -264,6 +267,7 @@ class VibeDeviceItem {
     final trimmedPlatform = platform.trim();
     if (cleanedOs.isNotEmpty) {
       cleanedOs = cleanedOs.replaceFirst(_redundantMacOsPrefix, '');
+      cleanedOs = cleanedOs.replaceFirst(_redundantAndroidPrefix, '');
       cleanedOs = cleanedOs.replaceAll(_macOsCasePattern, 'macOS');
       parts.add(cleanedOs);
     } else if (trimmedPlatform.isNotEmpty &&
@@ -299,13 +303,14 @@ class VibeDeviceItem {
     return s.deviceActiveDaysAgo(days);
   }
 
-  /// Best-effort Apple form factor derived strictly from real device strings.
+  /// Best-effort device form factor derived strictly from real device strings.
   VibeDeviceFormFactor get formFactor {
     final combined =
         '${alias.toLowerCase()} ${hostname.toLowerCase()} ${platform.toLowerCase()} ${os.toLowerCase()}';
     if (combined.contains('iphone') ||
         combined.contains('ipad') ||
-        combined.contains('ios')) {
+        combined.contains('ios') ||
+        combined.contains('android')) {
       return VibeDeviceFormFactor.mobile;
     }
     if (combined.contains('studio') ||

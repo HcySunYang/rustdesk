@@ -1285,7 +1285,14 @@ fn clamp_codec_threads_for_platform(
     total_mem_gb: u64,
     limit: usize,
     is_macos: bool,
+    is_android: bool,
 ) -> usize {
+    if is_android {
+        // On Android big.LITTLE SoCs, `/proc/loadavg` and cgroup `available_memory`
+        // frequently skew low and collapse VP9 software decoding to 1 thread.
+        // Keep a pragmatic [2, 4] thread floor/cap while still honoring `limit`.
+        return res.clamp(2, 4).min(limit.max(1));
+    }
     let effective_mem_gb = if is_macos && avail_mem_gb == 0 {
         total_mem_gb
     } else {
@@ -1355,6 +1362,7 @@ pub fn codec_thread_num(limit: usize) -> usize {
         total_memory,
         limit,
         cfg!(target_os = "macos"),
+        cfg!(target_os = "android"),
     );
     // avoid frequent log
     let log = match THREAD_LOG_TIME.lock().unwrap().clone() {
@@ -1374,7 +1382,7 @@ fn disable_av1() -> bool {
     std::mem::size_of::<usize>() == 4
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn test_av1() {
     use base::config::keys::OPTION_AV1_TEST;
     use hbb_common::rand::Rng;
@@ -1558,24 +1566,52 @@ mod tests {
     #[test]
     fn macos_codec_threads_do_not_collapse_to_one_under_high_load_or_zero_avail_mem() {
         assert_eq!(
-            clamp_codec_threads_for_platform(0, 12, 0, 48, 16, true),
+            clamp_codec_threads_for_platform(0, 12, 0, 48, 16, true, false),
             4
         );
         assert_eq!(
-            clamp_codec_threads_for_platform(6, 12, 0, 48, 16, true),
+            clamp_codec_threads_for_platform(6, 12, 0, 48, 16, true, false),
             4
         );
         assert_eq!(
-            clamp_codec_threads_for_platform(8, 16, 0, 48, 16, true),
+            clamp_codec_threads_for_platform(8, 16, 0, 48, 16, true, false),
             8
         );
         assert_eq!(
-            clamp_codec_threads_for_platform(0, 12, 0, 48, 2, true),
+            clamp_codec_threads_for_platform(0, 12, 0, 48, 2, true, false),
             2
         );
-        // Non-macOS keeps upstream behavior.
+        // Non-macOS/non-Android keeps upstream behavior.
         assert_eq!(
-            clamp_codec_threads_for_platform(0, 12, 0, 48, 16, false),
+            clamp_codec_threads_for_platform(0, 12, 0, 48, 16, false, false),
+            1
+        );
+    }
+
+    #[test]
+    fn android_codec_threads_clamp_between_two_and_four() {
+        // Low/collapsed estimate raises to floor 2.
+        assert_eq!(
+            clamp_codec_threads_for_platform(0, 8, 0, 6, 64, false, true),
+            2
+        );
+        assert_eq!(
+            clamp_codec_threads_for_platform(1, 8, 1, 8, 64, false, true),
+            2
+        );
+        // Mid-range stays in [2, 4].
+        assert_eq!(
+            clamp_codec_threads_for_platform(3, 8, 2, 8, 64, false, true),
+            3
+        );
+        // High core count caps at 4 to preserve big.LITTLE efficiency.
+        assert_eq!(
+            clamp_codec_threads_for_platform(12, 16, 8, 12, 64, false, true),
+            4
+        );
+        // Explicit caller limit below 2 is still respected.
+        assert_eq!(
+            clamp_codec_threads_for_platform(4, 8, 4, 8, 1, false, true),
             1
         );
     }

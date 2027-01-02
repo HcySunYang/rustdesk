@@ -87,7 +87,7 @@
             android:theme="@style/Transparent" />
 
         <service
-            android:name=".MainService"
+            android:name=".VibeForegroundService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="specialUse|mediaProjection">

@@ -53,8 +53,8 @@ class PermissionRequestTransparentActivity: Activity() {
     }
 
     private fun launchService(mediaProjectionResultIntent: Intent) {
-        Log.d(logTag, "Launch MainService")
-        val serviceIntent = Intent(this, MainService::class.java)
+        Log.d(logTag, "Launch VibeForegroundService")
+        val serviceIntent = Intent(this, VibeForegroundService::class.java)
         serviceIntent.action = ACT_INIT_MEDIA_PROJECTION_AND_SERVICE
         serviceIntent.putExtra(EXT_MEDIA_PROJECTION_RES_INTENT, mediaProjectionResultIntent)
 

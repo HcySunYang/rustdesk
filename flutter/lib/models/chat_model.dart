@@ -234,7 +234,6 @@ class ChatModel with ChangeNotifier {
     if (overlayState == null) return;
     if (isMobile) {
       _softKeyboardRequested.value = requestSoftKeyboard;
-      gFFI.invokeMethod("enable_soft_keyboard", true);
     }
     if (isMobile &&
         !gFFI.chatModel.currentKey.isOut && // not in remote page
@@ -292,7 +291,6 @@ class ChatModel with ChangeNotifier {
 
   toggleChatOverlay({Offset? chatInitPos, bool requestSoftKeyboard = true}) {
     if (_isChatOverlayHide()) {
-      if (!isMobile) gFFI.invokeMethod("enable_soft_keyboard", true);
       if (!(isDesktop || isWebDesktop)) {
         showChatIconOverlay();
       }
@@ -643,18 +641,10 @@ class ChatModel with ChangeNotifier {
 
   void onVoiceCallStarted() {
     _voiceCallStatus.value = VoiceCallStatus.connected;
-    if (isAndroid) {
-      parent.target?.invokeMethod("on_voice_call_started");
-    }
   }
 
   void onVoiceCallClosed(String reason) {
     _voiceCallStatus.value = VoiceCallStatus.notStarted;
-    if (isAndroid) {
-      // We can always invoke "on_voice_call_closed"
-      // no matter if the `_voiceCallStatus` was `VoiceCallStatus.notStarted` or not.
-      parent.target?.invokeMethod("on_voice_call_closed");
-    }
   }
 
   void onVoiceCallIncoming() {

@@ -116,6 +116,14 @@ mod tests {
         assert_eq!(scalars.code, ControlKey::LockScreen as i32);
         assert_eq!(scalars.modifiers_mask, MOD_CONTROL | MOD_SHIFT | MOD_RALT);
         assert!(scalars.seq.is_empty());
+
+        let mut notif = KeyEvent::new();
+        notif.press = true;
+        notif.set_control_key(ControlKey::OpenNotifications);
+        let notif_scalars = unpack_key_event_scalars(&notif);
+        assert_eq!(notif_scalars.union_kind, KEY_UNION_CONTROL_KEY);
+        assert_eq!(notif_scalars.code, 102);
+        assert_eq!(notif_scalars.code, ControlKey::OpenNotifications as i32);
     }
 
     #[test]

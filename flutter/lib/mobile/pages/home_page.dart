@@ -35,7 +35,7 @@ class HomePageState extends State<HomePage> {
       : false; // change this when ios have chat page
 
   void refreshPages() {
-    if (isIOS && !isWeb) {
+    if ((isIOS || isAndroid) && !isWeb) {
       if (mounted) setState(() {});
       return;
     }
@@ -47,7 +47,7 @@ class HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    if (!(isIOS && !isWeb)) {
+    if (!((isIOS || isAndroid) && !isWeb)) {
       initPages();
     }
   }
@@ -68,7 +68,7 @@ class HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    if (isIOS && !isWeb) {
+    if ((isIOS || isAndroid) && !isWeb) {
       return const VibeIosHomePage();
     }
     return WillPopScope(

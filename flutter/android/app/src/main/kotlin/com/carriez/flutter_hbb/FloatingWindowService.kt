@@ -286,7 +286,7 @@ class FloatingWindowService : Service(), View.OnTouchListener {
          popupMenu.menu.add(0, idShowApp, 0, translate("Show VibeRemote"))
          // For host side, clipboard sync
          val idSyncClipboard = 1
-         val isServiceSyncEnabled = MainService.isStart && FFI.isServiceClipboardEnabled()
+         val isServiceSyncEnabled = VibeForegroundService.isStart && FFI.isServiceClipboardEnabled()
          if (isServiceSyncEnabled) {
              popupMenu.menu.add(0, idSyncClipboard, 0, translate("Update client clipboard"))
          }
@@ -366,7 +366,7 @@ class FloatingWindowService : Service(), View.OnTouchListener {
 
     private fun updateKeepScreenOnLayoutParams(): Boolean {
         val oldOn = layoutParams.flags and FLAG_KEEP_SCREEN_ON != 0
-        val newOn = keepScreenOn == KeepScreenOn.SERVICE_ON ||  (keepScreenOn == KeepScreenOn.DURING_CONTROLLED  &&  MainService.isStart)
+        val newOn = keepScreenOn == KeepScreenOn.SERVICE_ON ||  (keepScreenOn == KeepScreenOn.DURING_CONTROLLED  &&  VibeForegroundService.isStart)
         if (oldOn != newOn) {
             Log.d(logTag, "change keep screen on to $newOn")
             if (newOn) {

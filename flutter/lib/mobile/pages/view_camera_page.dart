@@ -23,18 +23,7 @@ import '../../utils/image.dart';
 
 final initText = '1' * 1024;
 
-// Workaround for Android (default input method, Microsoft SwiftKey keyboard) when using physical keyboard.
-// When connecting a physical keyboard, `KeyEvent.physicalKey.usbHidUsage` are wrong is using Microsoft SwiftKey keyboard.
-// https://github.com/flutter/flutter/issues/159384
-// https://github.com/flutter/flutter/issues/159383
-void _disableAndroidSoftKeyboard({bool? isKeyboardVisible}) {
-  if (isAndroid) {
-    if (isKeyboardVisible != true) {
-      // `enable_soft_keyboard` will be set to `true` when clicking the keyboard icon, in `openKeyboard()`.
-      gFFI.invokeMethod("enable_soft_keyboard", false);
-    }
-  }
-}
+void _disableAndroidSoftKeyboard({bool? isKeyboardVisible}) {}
 
 class ViewCameraPage extends StatefulWidget {
   ViewCameraPage(
@@ -130,7 +119,6 @@ class _ViewCameraPageState extends State<ViewCameraPage>
     gFFI.inputModel.listenToMouse(false);
     gFFI.imageModel.disposeImage();
     gFFI.cursorModel.disposeImages();
-    await gFFI.invokeMethod("enable_soft_keyboard", true);
     _mobileFocusNode.dispose();
     _physicalFocusNode.dispose();
     await gFFI.close();
@@ -218,7 +206,6 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                     setState(() {
                       if (keyboardIsVisible) {
                         _showEdit = false;
-                        gFFI.invokeMethod("enable_soft_keyboard", false);
                         _mobileFocusNode.unfocus();
                         _physicalFocusNode.requestFocus();
                       } else if (_showGestureHelp) {

@@ -34,7 +34,6 @@ import 'common.dart';
 import 'consts.dart';
 import 'mobile/pages/home_page.dart';
 import 'mobile/pages/server_page.dart';
-import 'mobile/widgets/deploy_dialog.dart';
 import 'models/desktop_render_texture.dart';
 import 'models/ios_render_texture.dart';
 import 'models/platform_model.dart';
@@ -201,7 +200,7 @@ void runMobileApp() async {
   if (isIOS) {
     await normalizeLegacyVibeIosMetalOptions();
     gFFI.iosRenderTexture.refreshOption();
-  } else {
+  } else if (!isAndroid) {
     checkUpdate();
   }
   if (isAndroid) androidChannelInit();
@@ -612,14 +611,11 @@ class _AppState extends State<App> with WidgetsBindingObserver {
               BotToastNavigatorObserver(),
             ],
             builder: isAndroid
-                ? (context, child) => AccessibilityListener(
-                      child: MediaQuery(
-                        data: MediaQuery.of(context).copyWith(
-                          textScaler: TextScaler.linear(1.0),
-                        ),
-                        child: child ?? Container(),
-                      ),
-                    )
+                ? (context, child) {
+                    child = _keepScaleBuilder(context, child);
+                    child = botToastBuilder(context, child);
+                    return AccessibilityListener(child: child);
+                  }
                 : (context, child) {
                     child = _keepScaleBuilder(context, child);
                     child = botToastBuilder(context, child);
@@ -659,14 +655,6 @@ _registerEventHandler() {
     });
     platformFFI.registerEventHandler('language', 'language', (_) async {
       reloadAllWindows();
-    });
-  }
-  if (isAndroid) {
-    platformFFI.registerEventHandler(
-        'android_needs_deploy', 'android_needs_deploy', (_) async {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        showDeployPromptDialog();
-      });
     });
   }
 }

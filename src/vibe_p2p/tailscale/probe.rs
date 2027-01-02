@@ -1,4 +1,4 @@
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use hbb_common::tokio::process::Command;
 use hbb_common::{
     anyhow::{anyhow, bail},
@@ -15,7 +15,7 @@ use hbb_common::{
 };
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use std::process::Stdio;
 use std::{
     collections::HashMap,
@@ -34,7 +34,7 @@ pub const LOCAL_API_TIMEOUT: Duration = Duration::from_millis(400);
 pub const LOCAL_API_MAX_BODY_BYTES: usize = 512 * 1024;
 const LOCAL_API_MAX_HEADER_BYTES: usize = 16 * 1024;
 const LOCAL_API_MAX_CHUNKED_WIRE_OVERHEAD: usize = 64 * 1024;
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub const CLI_TIMEOUT: Duration = Duration::from_millis(1_500);
 pub const DISCO_WAKE_BUDGET: Duration = Duration::from_millis(1_200);
 pub const STATUS_CACHE_TTL: Duration = Duration::from_secs(20);
@@ -48,7 +48,7 @@ const UNIX_SOCKET_PATHS: [&str; 2] = [
     "/var/run/tailscale/tailscaled.sock",
 ];
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub const CLI_WHITELIST_PATHS: [&str; 3] = [
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
     "/opt/homebrew/bin/tailscale",
@@ -122,7 +122,13 @@ pub fn mask_tailnet_name(name: &str) -> String {
     }
 }
 
-#[cfg(any(target_os = "ios", test))]
+/// Matches Tailscale tunnel interface names across Darwin (`utun*`) and Android/Linux (`tun*`, `tailscale*`).
+pub fn is_tailscale_tun_iface_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.starts_with("utun") || lower.starts_with("tun") || lower.starts_with("tailscale")
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 pub(crate) fn collect_tailscale_utun_ips_from_ifaddrs(
     entries: &[crate::vibe_p2p::nat_probe::IfAddrEntry],
 ) -> Vec<IpAddr> {
@@ -131,7 +137,7 @@ pub(crate) fn collect_tailscale_utun_ips_from_ifaddrs(
         if !entry.is_up || entry.is_loopback {
             continue;
         }
-        if !entry.name.trim().to_ascii_lowercase().starts_with("utun") {
+        if !is_tailscale_tun_iface_name(&entry.name) {
             continue;
         }
         for &(ip, _) in &entry.ipv4 {
@@ -150,17 +156,17 @@ pub(crate) fn collect_tailscale_utun_ips_from_ifaddrs(
     out
 }
 
-/// Collects active non-loopback `utun*` Tailscale IPv4 (`100.64.0.0/10`) and IPv6
+/// Collects active non-loopback `utun*` / `tun*` Tailscale IPv4 (`100.64.0.0/10`) and IPv6
 /// (`fd7a:115c:a1e0::/48`) addresses, sorted and deduplicated.
 pub fn collect_local_tailscale_utun_ips() -> Vec<IpAddr> {
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         let mut out = Vec::new();
         for iface in default_net::get_interfaces() {
             if !iface.is_up() || iface.is_loopback() {
                 continue;
             }
-            if !iface.name.trim().to_ascii_lowercase().starts_with("utun") {
+            if !is_tailscale_tun_iface_name(&iface.name) {
                 continue;
             }
             for net in &iface.ipv4 {
@@ -178,7 +184,7 @@ pub fn collect_local_tailscale_utun_ips() -> Vec<IpAddr> {
         out.dedup();
         out
     }
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         let entries = crate::vibe_p2p::nat_probe::enumerate_unix_ifaddrs();
         collect_tailscale_utun_ips_from_ifaddrs(&entries)
@@ -190,11 +196,11 @@ pub fn collect_local_tailscale_utun_ips() -> Vec<IpAddr> {
 /// to keep zero background timers on machines without Tailscale while allowing cross-process
 /// config recovery when Tailscale is installed.
 pub fn has_tailscale_installation_markers() -> bool {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         !collect_local_tailscale_utun_ips().is_empty()
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         Path::new(STANDALONE_IPNPORT_PATH).is_file()
             || UNIX_SOCKET_PATHS.iter().any(|p| Path::new(p).exists())
@@ -947,7 +953,7 @@ fn format_ping_path(peer_ip: IpAddr) -> String {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn is_whitelisted_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
@@ -966,7 +972,7 @@ fn is_whitelisted_executable(path: &Path) -> bool {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn find_whitelisted_cli() -> Option<&'static str> {
     CLI_WHITELIST_PATHS
         .iter()
@@ -974,7 +980,7 @@ fn find_whitelisted_cli() -> Option<&'static str> {
         .find(|p| is_whitelisted_executable(Path::new(p)))
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 async fn run_cli_status_bounded(
     cli_path: &str,
     timeout_dur: Duration,
@@ -1055,7 +1061,7 @@ struct LocalProbeHints {
 
 fn discover_local_probe_hints() -> LocalProbeHints {
     let utun_ips = collect_local_tailscale_utun_ips();
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         LocalProbeHints {
             utun_ips,
@@ -1063,7 +1069,7 @@ fn discover_local_probe_hints() -> LocalProbeHints {
             unix_socket_path: None,
         }
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         let has_standalone_ipnport = Path::new(STANDALONE_IPNPORT_PATH).is_file();
         let unix_socket_path = UNIX_SOCKET_PATHS
@@ -1169,11 +1175,11 @@ async fn probe_tier1b_unix(socket_path: Option<&'static str>) -> Option<Tailscal
 }
 
 async fn probe_tier2_cli() -> Option<TailscaleStatusSnapshot> {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         None
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         let cli_path = tokio::task::spawn_blocking(find_whitelisted_cli)
             .await
@@ -2038,6 +2044,44 @@ mod tests {
         assert_eq!(
             collect_tailscale_utun_ips_from_ifaddrs(&entries),
             vec![IpAddr::V4(ts_v4_a), IpAddr::V4(ts_v4_b), IpAddr::V6(ts_v6)]
+        );
+    }
+
+    #[test]
+    fn collect_tailscale_tun_ips_supports_android_tun_and_tailscale_ifaces() {
+        use crate::vibe_p2p::nat_probe::IfAddrEntry;
+
+        let ts_v4 = Ipv4Addr::new(100, 88, 2, 15);
+        let ts_v6: Ipv6Addr = "fd7a:115c:a1e0::aa".parse().unwrap();
+
+        assert!(is_tailscale_tun_iface_name("tun0"));
+        assert!(is_tailscale_tun_iface_name("utun3"));
+        assert!(is_tailscale_tun_iface_name("tailscale0"));
+        assert!(!is_tailscale_tun_iface_name("wlan0"));
+        assert!(!is_tailscale_tun_iface_name("rmnet_data0"));
+
+        let entries = vec![
+            IfAddrEntry {
+                name: "rmnet_data0".to_owned(),
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: true,
+                ipv4: vec![(Ipv4Addr::new(100, 64, 1, 1), 32)],
+                ipv6: vec![],
+            },
+            IfAddrEntry {
+                name: "tun0".to_owned(),
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: true,
+                ipv4: vec![(ts_v4, 32), (Ipv4Addr::new(192, 168, 1, 5), 24)],
+                ipv6: vec![ts_v6, "fe80::2".parse().unwrap()],
+            },
+        ];
+
+        assert_eq!(
+            collect_tailscale_utun_ips_from_ifaddrs(&entries),
+            vec![IpAddr::V4(ts_v4), IpAddr::V6(ts_v6)]
         );
     }
 }

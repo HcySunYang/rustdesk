@@ -802,7 +802,7 @@ class VibeBenchmarkRecorder with ChangeNotifier {
     final uiRasterSorted = _uiRasterMsRing.sortedCopy();
 
     final platform = platformOverride ??
-        (isMacOS ? 'macos' : (isIOS ? 'ios' : 'other'));
+        (isMacOS ? 'macos' : (isIOS ? 'ios' : (isAndroid ? 'android' : 'other')));
 
     return VibeBenchmarkReport(
       durationSec: durationSeconds,
@@ -1121,6 +1121,8 @@ String sanitizeVibeBenchmarkPlatform(String? raw) {
       return 'macos';
     case 'ios':
       return 'ios';
+    case 'android':
+      return 'android';
     default:
       return 'other';
   }

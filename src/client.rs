@@ -98,7 +98,7 @@ mod login_method;
 
 #[cfg(not(target_os = "linux"))]
 mod audio_playback;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "android"))]
 mod audio_playback_recovery;
 #[cfg(all(test, not(target_os = "linux")))]
 #[path = "client/tests/audio_state_tests.rs"]
@@ -2635,10 +2635,16 @@ impl Client {
         // Disconnected Flutter sessions may keep UI handlers alive, so only connected sessions
         // should block clipboard cleanup.
         #[cfg(feature = "flutter")]
-        if crate::flutter::sessions::has_connected_sessions_running(ConnType::DEFAULT_CONN)
-            || crate::vibe_kvm::has_connected_session()
         {
-            return;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let has_kvm = crate::vibe_kvm::has_connected_session();
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let has_kvm = false;
+            if crate::flutter::sessions::has_connected_sessions_running(ConnType::DEFAULT_CONN)
+                || has_kvm
+            {
+                return;
+            }
         }
         #[cfg(not(target_os = "android"))]
         clipboard_listener::unsubscribe(Self::CLIENT_CLIPBOARD_NAME);
@@ -2894,7 +2900,7 @@ pub struct AudioHandler {
     device_channel: u16,
     #[cfg(not(target_os = "linux"))]
     playback_status: Arc<audio_playback::AudioPlaybackStatus>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "android"))]
     playback_recovery: audio_playback_recovery::PlaybackRecovery,
 }
 
@@ -3202,7 +3208,7 @@ impl AudioHandler {
         }
         match AudioDecoder::new(f.sample_rate, if f.channels > 1 { Stereo } else { Mono }) {
             Ok(d) => {
-                #[cfg(target_os = "windows")]
+                #[cfg(any(target_os = "windows", target_os = "android"))]
                 let playback_failed = self.cancel_pending_playback();
                 #[cfg(target_os = "linux")]
                 let keep_existing_stream = self.simple.is_some()
@@ -3215,12 +3221,12 @@ impl AudioHandler {
                 let buffer = vec![0.; f.sample_rate as usize * f.channels as usize];
                 #[cfg(not(target_os = "linux"))]
                 let mut previous = std::mem::take(self);
-                #[cfg(target_os = "windows")]
+                #[cfg(any(target_os = "windows", target_os = "android"))]
                 self.prepare_playback(&f);
                 self.audio_decoder = Some((d, buffer));
                 self.channels = f.channels as _;
                 let result = start(self, f);
-                #[cfg(target_os = "windows")]
+                #[cfg(any(target_os = "windows", target_os = "android"))]
                 let keep_existing_stream = keep_existing_stream
                     && !playback_failed
                     && !previous.playback_recovery.report_pending();
@@ -3232,9 +3238,9 @@ impl AudioHandler {
                     self.handle_audio_start_result(result, true);
                     return;
                 }
-                #[cfg(target_os = "windows")]
+                #[cfg(any(target_os = "windows", target_os = "android"))]
                 self.finish_playback_replacement(result, keep_existing_stream.then_some(previous));
-                #[cfg(not(target_os = "windows"))]
+                #[cfg(not(any(target_os = "windows", target_os = "android")))]
                 self.handle_audio_start_result(result, keep_existing_stream);
             }
             Err(err) => {
@@ -3322,9 +3328,9 @@ impl AudioHandler {
         device: &Device,
     ) -> ResultType<()> {
         self.device_channel = config.channels;
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "android"))]
         let err_fn = self.playback_recovery.new_error_callback();
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "android")))]
         let err_fn = move |err| {
             // too many errors, will improve later
             log::trace!("an error occurred on stream: {}", err);
@@ -5426,9 +5432,9 @@ pub fn start_audio_thread() -> MediaSender {
     std::thread::spawn(move || {
         let mut audio_handler = AudioHandler::default();
         loop {
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "android"))]
             let received = audio_handler.receive_audio(&audio_receiver);
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(not(any(target_os = "windows", target_os = "android")))]
             let received = audio_receiver.recv();
             if let Ok(data) = received {
                 match data {

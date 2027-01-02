@@ -12,6 +12,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../common.dart';
 import '../common/formatter/id_formatter.dart';
+import '../common/vibe_mobile_host_channel.dart';
 import '../desktop/pages/server_page.dart' as desktop;
 import '../desktop/widgets/tabbar_widget.dart';
 import '../mobile/pages/server_page.dart';
@@ -366,7 +367,7 @@ class ServerModel with ChangeNotifier {
       await showClientsMayNotBeChangedAlert(parent.target);
     }
     if (_inputOk) {
-      parent.target?.invokeMethod("stop_input");
+      await VibeMobileHostChannel.hostStopInput();
       bind.mainSetOption(key: kOptionEnableKeyboard, value: 'N');
     } else {
       if (parent.target != null) {
@@ -468,29 +469,67 @@ class ServerModel with ChangeNotifier {
     }
   }
 
-  /// Start the screen sharing service.
-  Future<void> startService() async {
+  /// On-demand Android remote assistance host startup (`ROLE_HOST_STANDBY` on
+  /// `VibeForegroundService`) without forced overlay/folder popups.
+  ///
+  /// On Android, native FGS acquisition runs BEFORE committing `_isStart = true`
+  /// or starting the Rust Rendezvous service: if the system rejects FGS launch
+  /// (e.g. `ForegroundServiceStartNotAllowedException`), state stays cleanly
+  /// rolled back to `_isStart = false` with wakelock disabled.
+  Future<bool> startAssistService({
+    bool requestMediaProjection = false,
+    @visibleForTesting bool? isAndroidOverride,
+    @visibleForTesting
+    Future<bool> Function({required bool requestMediaProjection})?
+        hostStarterOverride,
+  }) async {
+    final effectiveIsAndroid = isAndroidOverride ?? isAndroid;
+    if (effectiveIsAndroid) {
+      final ok = hostStarterOverride != null
+          ? await hostStarterOverride(
+              requestMediaProjection: requestMediaProjection,
+            )
+          : await VibeMobileHostChannel.hostStartAssist(
+              requestMediaProjection: requestMediaProjection,
+            );
+      if (!ok) {
+        _isStart = false;
+        WakelockManager.disable(_wakelockKey);
+        notifyListeners();
+        return false;
+      }
+    }
     _isStart = true;
     notifyListeners();
     parent.target?.ffiModel.updateEventListener(parent.target!.sessionId, "");
-    await parent.target?.invokeMethod("init_service");
-    // ugly is here, because for desktop, below is useless
     await bind.mainStartService();
     updateClientState();
-    if (isAndroid) {
+    if (effectiveIsAndroid && isAndroid) {
       androidUpdatekeepScreenOn();
     }
+    return true;
+  }
+
+  /// Stops on-demand Android remote assistance (`ROLE_HOST_STANDBY` &
+  /// `ROLE_HOST_CAPTURING`) while leaving any active outgoing client session
+  /// (`ROLE_CLIENT_SESSION`) untouched.
+  Future<void> stopAssistService() async {
+    _isStart = false;
+    await closeAll();
+    await VibeMobileHostChannel.hostStopAssist();
+    await bind.mainStopService();
+    notifyListeners();
+    WakelockManager.disable(_wakelockKey);
+  }
+
+  /// Start the screen sharing service.
+  Future<void> startService() async {
+    await startAssistService(requestMediaProjection: isAndroid);
   }
 
   /// Stop the screen sharing service.
   Future<void> stopService() async {
-    _isStart = false;
-    closeAll();
-    await parent.target?.invokeMethod("stop_service");
-    await bind.mainStopService();
-    notifyListeners();
-    // for androidUpdatekeepScreenOn only
-    WakelockManager.disable(_wakelockKey);
+    await stopAssistService();
   }
 
   fetchID() async {
@@ -651,19 +690,8 @@ class ServerModel with ChangeNotifier {
   }
 
   handleVoiceCall(Client client, bool accept) {
-    parent.target?.invokeMethod("cancel_notification", client.id);
+    unawaited(VibeMobileHostChannel.hostCancelNotification(client.id));
     bind.cmHandleIncomingVoiceCall(id: client.id, accept: accept);
-  }
-
-  showVoiceCallDialog(Client client) {
-    showClientDialog(
-      client,
-      'Voice call',
-      'Do you accept?',
-      'android_new_voice_call_tip',
-      () => handleVoiceCall(client, false),
-      () => handleVoiceCall(client, true),
-    );
   }
 
   showClientDialog(Client client, String title, String contentTitle,
@@ -712,6 +740,7 @@ class ServerModel with ChangeNotifier {
   scrollToBottom() {
     if (isDesktop) return;
     Future.delayed(Duration(milliseconds: 200), () {
+      if (!controller.hasClients) return;
       controller.animateTo(controller.position.maxScrollExtent,
           duration: Duration(milliseconds: 200),
           curve: Curves.fastLinearToSlowEaseIn);
@@ -722,9 +751,9 @@ class ServerModel with ChangeNotifier {
     if (res) {
       bind.cmLoginRes(connId: client.id, res: res);
       if (!client.isFileTransfer && !client.isTerminal) {
-        parent.target?.invokeMethod("start_capture");
+        unawaited(VibeMobileHostChannel.hostStartCapture());
       }
-      parent.target?.invokeMethod("cancel_notification", client.id);
+      unawaited(VibeMobileHostChannel.hostCancelNotification(client.id));
       client.authorized = true;
       if (desktopType == DesktopType.cm && !_shouldShowCmWindow) {
         hideCmWindow();
@@ -732,7 +761,7 @@ class ServerModel with ChangeNotifier {
       notifyListeners();
     } else {
       bind.cmLoginRes(connId: client.id, res: res);
-      parent.target?.invokeMethod("cancel_notification", client.id);
+      unawaited(VibeMobileHostChannel.hostCancelNotification(client.id));
       final index = _clients.indexOf(client);
       tabController.remove(index);
       _clients.remove(client);
@@ -758,7 +787,7 @@ class ServerModel with ChangeNotifier {
           }
         }
         parent.target?.dialogManager.dismissByTag(getLoginDialogTag(id));
-        parent.target?.invokeMethod("cancel_notification", id);
+        unawaited(VibeMobileHostChannel.hostCancelNotification(id));
       }
       if (desktopType == DesktopType.cm && !_shouldShowCmWindow) {
         hideCmWindow();
@@ -801,15 +830,11 @@ class ServerModel with ChangeNotifier {
       if (index != -1) {
         _clients[index].inVoiceCall = client.inVoiceCall;
         _clients[index].incomingVoiceCall = client.incomingVoiceCall;
-        if (client.incomingVoiceCall) {
-          if (isAndroid) {
-            showVoiceCallDialog(client);
-          } else {
-            // Has incoming phone call, let's set the window on top.
-            Future.delayed(Duration.zero, () {
-              windowOnTop(null);
-            });
-          }
+        if (client.incomingVoiceCall && !isAndroid) {
+          // Has incoming phone call on desktop; voice calls are disabled on Android.
+          Future.delayed(Duration.zero, () {
+            windowOnTop(null);
+          });
         }
         notifyListeners();
       }
@@ -818,18 +843,13 @@ class ServerModel with ChangeNotifier {
     }
   }
 
-  void androidUpdatekeepScreenOn() async {
+  void androidUpdatekeepScreenOn() {
     if (!isAndroid) return;
-    var floatingWindowDisabled =
-        bind.mainGetLocalOption(key: kOptionDisableFloatingWindow) == "Y" ||
-            !await AndroidPermissionManager.check(kSystemAlertWindow);
-    final keepScreenOn = floatingWindowDisabled
-        ? KeepScreenOn.never
-        : optionToKeepScreenOn(
-            bind.mainGetLocalOption(key: kOptionKeepScreenOn));
+    final keepScreenOn =
+        optionToKeepScreenOn(bind.mainGetLocalOption(key: kOptionKeepScreenOn));
     final on = ((keepScreenOn == KeepScreenOn.serviceOn) && _isStart) ||
         (keepScreenOn == KeepScreenOn.duringControlled &&
-            _clients.map((e) => !e.disconnected).isNotEmpty);
+            _clients.any((e) => !e.disconnected));
     if (on) {
       WakelockManager.enable(_wakelockKey, isServer: true);
     } else {

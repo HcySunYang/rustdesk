@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_hbb/common/vibe_mobile_host_channel.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_combo_editor_sheet.dart';
 
 /// Upstream/downlink iOS clipboard payload limits aligned byte-for-byte with
@@ -393,22 +394,30 @@ abstract class VibeIosClipboardBridge {
   );
 }
 
-/// Production `MethodChannel("viberemote/ios_host")` bridge to
-/// `VibeIosClipboardBridge.swift`.
+/// Production MethodChannel bridge routing through [VibeMobileHostChannel]
+/// (`viberemote/ios_host` on iOS, `viberemote/android_host` on Android).
 ///
 /// INVARIANT: Never falls back to `Clipboard.getData` so an iOS 16+ denial can
 /// never trigger a second system paste permission prompt.
 class MethodChannelVibeIosClipboardBridge implements VibeIosClipboardBridge {
-  const MethodChannelVibeIosClipboardBridge([
-    this._channel = const MethodChannel('viberemote/ios_host'),
-  ]);
+  const MethodChannelVibeIosClipboardBridge([this._channel]);
 
-  final MethodChannel _channel;
+  final MethodChannel? _channel;
+
+  MethodChannel get _resolvedChannel =>
+      _channel ?? VibeMobileHostChannel.hostChannel;
+
+  bool get _isAndroidChannel =>
+      _resolvedChannel.name == VibeMobileHostChannel.androidHostChannel.name;
 
   @override
   Future<VibeIosClipboardPeek?> peekClipboard() async {
     try {
-      final raw = await _channel.invokeMethod<dynamic>('vibeIosPeekClipboard');
+      final method = VibeMobileHostChannel.resolveMethodName(
+        'peekClipboard',
+        android: _isAndroidChannel,
+      );
+      final raw = await _resolvedChannel.invokeMethod<dynamic>(method);
       if (raw is Map) {
         return VibeIosClipboardPeek.fromMap(raw);
       }
@@ -423,7 +432,11 @@ class MethodChannelVibeIosClipboardBridge implements VibeIosClipboardBridge {
   @override
   Future<VibeIosClipboardReadResult> readClipboard() async {
     try {
-      final raw = await _channel.invokeMethod<dynamic>('vibeIosReadClipboard');
+      final method = VibeMobileHostChannel.resolveMethodName(
+        'readClipboard',
+        android: _isAndroidChannel,
+      );
+      final raw = await _resolvedChannel.invokeMethod<dynamic>(method);
       if (raw is Map) {
         return VibeIosClipboardReadResult.fromMap(raw);
       }
@@ -440,8 +453,12 @@ class MethodChannelVibeIosClipboardBridge implements VibeIosClipboardBridge {
     VibeIosDownlinkClipboardPayload payload,
   ) async {
     try {
-      final raw = await _channel.invokeMethod<dynamic>(
-        'vibeIosWriteClipboard',
+      final method = VibeMobileHostChannel.resolveMethodName(
+        'writeClipboard',
+        android: _isAndroidChannel,
+      );
+      final raw = await _resolvedChannel.invokeMethod<dynamic>(
+        method,
         payload.toChannelArgs(),
       );
       if (raw is Map) {

@@ -911,7 +911,7 @@ pub fn has_local_active_thunderbolt_bridge() -> bool {
     }
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IfAddrEntry {
     pub name: String,
@@ -922,12 +922,18 @@ pub(crate) struct IfAddrEntry {
     pub ipv6: Vec<Ipv6Addr>,
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 pub(crate) fn ipv4_prefix_len_from_mask_bytes(mask: [u8; 4]) -> u8 {
     u32::from_be_bytes(mask).leading_ones() as u8
 }
 
-#[cfg(all(unix, any(target_os = "ios", test)))]
+#[cfg(target_os = "android")]
+extern "C" {
+    fn vibe_android_getifaddrs(ifap: *mut *mut hbb_common::libc::ifaddrs) -> hbb_common::libc::c_int;
+    fn vibe_android_freeifaddrs(ifa: *mut hbb_common::libc::ifaddrs);
+}
+
+#[cfg(all(unix, any(target_os = "ios", target_os = "android", test)))]
 pub(crate) fn enumerate_unix_ifaddrs() -> Vec<IfAddrEntry> {
     use hbb_common::libc;
 
@@ -935,13 +941,24 @@ pub(crate) fn enumerate_unix_ifaddrs() -> Vec<IfAddrEntry> {
     impl Drop for IfAddrsGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
-                unsafe { libc::freeifaddrs(self.0) };
+                #[cfg(target_os = "android")]
+                unsafe {
+                    vibe_android_freeifaddrs(self.0);
+                }
+                #[cfg(not(target_os = "android"))]
+                unsafe {
+                    libc::freeifaddrs(self.0);
+                }
             }
         }
     }
 
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    if unsafe { libc::getifaddrs(&mut head) } != 0 || head.is_null() {
+    #[cfg(target_os = "android")]
+    let rc = unsafe { vibe_android_getifaddrs(&mut head) };
+    #[cfg(not(target_os = "android"))]
+    let rc = unsafe { libc::getifaddrs(&mut head) };
+    if rc != 0 || head.is_null() {
         return Vec::new();
     }
     let _guard = IfAddrsGuard(head);
@@ -1050,7 +1067,7 @@ pub(crate) fn enumerate_unix_ifaddrs() -> Vec<IfAddrEntry> {
     entries
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 pub(crate) fn collect_lan_ipv4s_from_ifaddrs(
     entries: &[IfAddrEntry],
     include_overlay_vpn: bool,
@@ -1075,15 +1092,45 @@ pub(crate) fn collect_lan_ipv4s_from_ifaddrs(
     rank_lan_ipv4_candidates_with_overlay(&inputs, include_overlay_vpn)
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+fn is_mobile_cellular_iface_name(lower: &str) -> bool {
+    lower.starts_with("pdp_ip")
+        || lower.starts_with("rmnet")
+        || lower.starts_with("v4-rmnet")
+        || lower.starts_with("ccmni")
+        || lower.starts_with("wwan")
+        || lower.starts_with("seth_lte")
+        || lower.starts_with("clat")
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+fn is_mobile_wifi_iface_name(lower: &str) -> bool {
+    lower.starts_with("en")
+        || lower.starts_with("wlan")
+        || lower.starts_with("swlan")
+        || lower.starts_with("ap")
+        || lower.starts_with("p2p-wlan")
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+fn is_mobile_ethernet_iface_name(lower: &str) -> bool {
+    lower.starts_with("eth") || lower.starts_with("usb") || lower.starts_with("rndis")
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 pub(crate) fn classify_ios_iface_kind(iface_name: &str, is_point_to_point: bool) -> &'static str {
     let lower = iface_name.trim().to_ascii_lowercase();
-    if lower.starts_with("en") {
+    if is_mobile_wifi_iface_name(&lower) {
         "wifi"
-    } else if lower.starts_with("pdp_ip") {
+    } else if is_mobile_cellular_iface_name(&lower) {
         "cellular"
+    } else if is_mobile_ethernet_iface_name(&lower) {
+        "ethernet"
     } else if lower.starts_with("utun")
+        || lower.starts_with("tun")
         || lower.starts_with("ipsec")
+        || lower.starts_with("wg")
+        || lower.starts_with("tailscale")
         || is_virtual_proxy_or_tun_iface_name(&lower)
         || is_point_to_point
     {
@@ -1093,7 +1140,7 @@ pub(crate) fn classify_ios_iface_kind(iface_name: &str, is_point_to_point: bool)
     }
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 pub(crate) fn format_ios_egress_iface_summary(
     iface_name: &str,
     is_point_to_point: bool,
@@ -1110,7 +1157,7 @@ pub(crate) fn format_ios_egress_iface_summary(
     Some(format!("{trimmed} ({kind})"))
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 pub(crate) fn build_ios_network_interface_overview(
     entries: &[IfAddrEntry],
     preferred_egress_ipv4: Option<Ipv4Addr>,
@@ -1121,7 +1168,7 @@ pub(crate) fn build_ios_network_interface_overview(
             continue;
         }
         let lower = entry.name.trim().to_ascii_lowercase();
-        let is_cellular = lower.starts_with("pdp_ip");
+        let is_cellular = is_mobile_cellular_iface_name(&lower);
         if entry.is_point_to_point && !is_cellular {
             continue;
         }
@@ -1157,7 +1204,12 @@ pub(crate) fn build_ios_network_interface_overview(
         .or_else(|| {
             physical_entries
                 .iter()
-                .find(|(_, name)| name.to_ascii_lowercase().starts_with("en"))
+                .find(|(_, name)| is_mobile_wifi_iface_name(&name.to_ascii_lowercase()))
+                .or_else(|| {
+                    physical_entries
+                        .iter()
+                        .find(|(_, name)| is_mobile_ethernet_iface_name(&name.to_ascii_lowercase()))
+                })
                 .or_else(|| physical_entries.first())
                 .and_then(|(e, name)| format_ios_egress_iface_summary(name, e.is_point_to_point))
         })
@@ -1177,7 +1229,7 @@ pub(crate) fn build_ios_network_interface_overview(
     (egress_iface, physical_ifaces)
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 pub(crate) fn collect_public_ipv6_from_ifaddrs(entries: &[IfAddrEntry]) -> Vec<Ipv6Addr> {
     let mut found = Vec::new();
     for entry in entries {
@@ -1195,7 +1247,7 @@ pub(crate) fn collect_public_ipv6_from_ifaddrs(entries: &[IfAddrEntry]) -> Vec<I
 
 /// Formats a sanitized outbound interface overview label (e.g. `"en0 (ethernet)"`, `"en1 (wifi)"`)
 /// containing zero full IP or MAC address data.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn format_egress_iface_summary(
     iface_name: &str,
     if_type: default_net::interface::InterfaceType,
@@ -1225,7 +1277,7 @@ pub fn format_egress_iface_summary(
 }
 
 pub fn collect_lan_ipv4s() -> Vec<Ipv4Addr> {
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         let tb_enabled = prefer_tb_bridge_enabled();
         let interfaces = default_net::get_interfaces();
@@ -1261,7 +1313,7 @@ pub fn collect_lan_ipv4s() -> Vec<Ipv4Addr> {
             != super::tailscale::config::VibeTailscalePolicy::Off;
         rank_lan_ipv4_candidates_with_overlay(&inputs, include_overlay_vpn)
     }
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         let entries = enumerate_unix_ifaddrs();
         let include_overlay_vpn = super::tailscale::config::load_config().policy_enum()
@@ -1273,7 +1325,7 @@ pub fn collect_lan_ipv4s() -> Vec<Ipv4Addr> {
 /// Collects a sanitized summary of the primary physical outbound interface and up to 4 active
 /// physical interfaces with usable IPv4/IPv6 addresses (zero full IP / zero MAC).
 pub fn collect_network_interface_overview() -> (Option<String>, Vec<String>) {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         let entries = enumerate_unix_ifaddrs();
         // Kernel route lookup (UDP connect sends zero packets) identifies preferred egress IPv4.
@@ -1288,7 +1340,7 @@ pub fn collect_network_interface_overview() -> (Option<String>, Vec<String>) {
             });
         build_ios_network_interface_overview(&entries, preferred_egress_ipv4)
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         let interfaces = default_net::get_interfaces();
         let mut physical_entries: Vec<(bool, String, default_net::interface::InterfaceType)> =
@@ -1373,7 +1425,7 @@ pub async fn discover_public_ipv6() -> Vec<Ipv6Addr> {
         }
     }
 
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         if let Ok(iface_v6) = tokio::task::spawn_blocking(|| {
             let mut found = Vec::new();
@@ -1402,7 +1454,7 @@ pub async fn discover_public_ipv6() -> Vec<Ipv6Addr> {
         }
     }
 
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         if let Ok(iface_v6) =
             tokio::task::spawn_blocking(|| collect_public_ipv6_from_ifaddrs(&enumerate_unix_ifaddrs()))
@@ -3064,6 +3116,105 @@ mod tests {
             vec![
                 "2001:4860:4860::8888".parse::<Ipv6Addr>().unwrap(),
                 "2409:8a00::1".parse::<Ipv6Addr>().unwrap(),
+            ]
+        );
+    }
+
+    #[test]
+    fn android_ifaddrs_lan_ranking_overview_and_iface_classification() {
+        let entries = vec![
+            IfAddrEntry {
+                name: "lo".to_owned(),
+                is_up: true,
+                is_loopback: true,
+                is_point_to_point: false,
+                ipv4: vec![(Ipv4Addr::LOCALHOST, 8)],
+                ipv6: vec![Ipv6Addr::LOCALHOST],
+            },
+            IfAddrEntry {
+                name: "wlan0".to_owned(),
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: false,
+                ipv4: vec![(Ipv4Addr::new(192, 168, 31, 88), 24)],
+                ipv6: vec![
+                    "fe80::1".parse().unwrap(),
+                    "2408:8207::42".parse().unwrap(),
+                ],
+            },
+            IfAddrEntry {
+                name: "rmnet_data0".to_owned(),
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: true,
+                ipv4: vec![(Ipv4Addr::new(10, 68, 12, 34), 32)],
+                ipv6: vec!["2409:8900::9".parse().unwrap()],
+            },
+            IfAddrEntry {
+                name: "ccmni0".to_owned(),
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: true,
+                ipv4: vec![(Ipv4Addr::new(10, 99, 1, 2), 32)],
+                ipv6: vec![],
+            },
+            IfAddrEntry {
+                name: "tun0".to_owned(),
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: true,
+                ipv4: vec![(Ipv4Addr::new(100, 64, 9, 7), 32)],
+                ipv6: vec!["fd7a:115c:a1e0::7".parse().unwrap()],
+            },
+        ];
+
+        assert_eq!(classify_ios_iface_kind("wlan0", false), "wifi");
+        assert_eq!(classify_ios_iface_kind("swlan0", false), "wifi");
+        assert_eq!(classify_ios_iface_kind("rmnet_data0", true), "cellular");
+        assert_eq!(classify_ios_iface_kind("ccmni0", true), "cellular");
+        assert_eq!(classify_ios_iface_kind("eth0", false), "ethernet");
+        assert_eq!(classify_ios_iface_kind("tun0", true), "tun");
+
+        assert_eq!(
+            collect_lan_ipv4s_from_ifaddrs(&entries, true),
+            vec![
+                Ipv4Addr::new(192, 168, 31, 88),
+                Ipv4Addr::new(100, 64, 9, 7),
+            ]
+        );
+        assert_eq!(
+            collect_lan_ipv4s_from_ifaddrs(&entries, false),
+            vec![Ipv4Addr::new(192, 168, 31, 88)]
+        );
+
+        let (egress_wifi, phys) = build_ios_network_interface_overview(
+            &entries,
+            Some(Ipv4Addr::new(192, 168, 31, 88)),
+        );
+        assert_eq!(egress_wifi.as_deref(), Some("wlan0 (wifi)"));
+        assert_eq!(
+            phys,
+            vec![
+                "ccmni0".to_owned(),
+                "rmnet_data0".to_owned(),
+                "wlan0".to_owned()
+            ]
+        );
+
+        let (egress_cell, _) = build_ios_network_interface_overview(
+            &entries,
+            Some(Ipv4Addr::new(10, 68, 12, 34)),
+        );
+        assert_eq!(egress_cell.as_deref(), Some("rmnet_data0 (cellular)"));
+
+        let (egress_default, _) = build_ios_network_interface_overview(&entries, None);
+        assert_eq!(egress_default.as_deref(), Some("wlan0 (wifi)"));
+
+        assert_eq!(
+            collect_public_ipv6_from_ifaddrs(&entries),
+            vec![
+                "2408:8207::42".parse::<Ipv6Addr>().unwrap(),
+                "2409:8900::9".parse::<Ipv6Addr>().unwrap(),
             ]
         );
     }

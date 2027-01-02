@@ -362,7 +362,7 @@ class FfiModel with ChangeNotifier {
   }
 
   bool get _useVibeNonBlockingReconnect =>
-      (isMacOS || isIOS) &&
+      (isMacOS || isIOS || isAndroid) &&
       !isWeb &&
       parent.target?.connType == ConnType.defaultConn &&
       _pi.isSet.isTrue;
@@ -584,7 +584,7 @@ class FfiModel with ChangeNotifier {
         final iosCb = parent.target?.iosDownlinkClipboardCallback;
         if (iosCb != null) {
           iosCb(evt);
-        } else if (!isIOS) {
+        } else if (!isIOS && !isAndroid) {
           final content = evt['content'];
           if (content is String && content.isNotEmpty) {
             Clipboard.setData(ClipboardData(text: content));
@@ -958,6 +958,10 @@ class FfiModel with ChangeNotifier {
       Map<String, dynamic> evt, SessionID sessionId, String peerId) {
     if (isIOS) {
       parent.target?.iosRenderTexture.refreshOption();
+      parent.target?.imageModel.setUseTextureRender(false);
+    } else if (isAndroid) {
+      // Android native GLES 3.0 underlay canvas arrives in AND-4; keep soft RGBA
+      // rendering via ImageModel so Android never falls into desktop textureModel.
       parent.target?.imageModel.setUseTextureRender(false);
     } else {
       final useTexture = isMacOS
@@ -1713,10 +1717,10 @@ class FfiModel with ChangeNotifier {
     reconnect(dialogManager, sessionId, true, silent: true);
   }
 
-  /// Triggered on macOS/iOS system sleep-wake or `NWPathMonitor` network changes
+  /// Triggered on macOS/iOS/Android system sleep-wake or native network changes
   /// to recover active remote desktop sessions silently in `< 3s`.
   void onSystemWakeOrNetworkChanged(String reason) {
-    if (!(isMacOS || isIOS) || isWeb) return;
+    if (!(isMacOS || isIOS || isAndroid) || isWeb) return;
     if (_vibeAutoReconnectBlocked) return;
     final target = parent.target;
     if (target == null ||
@@ -4978,7 +4982,7 @@ class QualityMonitorModel with ChangeNotifier {
 
   void _notifyP2pUpgraded(String upgradedLabel) {
     onP2pUpgraded?.call(upgradedLabel);
-    if (!(isMacOS || isIOS) || isWeb) return;
+    if (!(isMacOS || isIOS || isAndroid) || isWeb) return;
     try {
       final toastText = isTailscaleDirectLabel(upgradedLabel)
           ? VibeL10n.current.hudTailscaleUpgradedToast

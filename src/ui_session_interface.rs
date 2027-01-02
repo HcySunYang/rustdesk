@@ -248,7 +248,6 @@ impl<T: InvokeUiSession> Session<T> {
         conn_type == ConnType::PORT_FORWARD || conn_type == ConnType::RDP
     }
 
-    #[cfg(not(target_os = "android"))]
     pub fn is_rdp(&self) -> bool {
         self.lc.read().unwrap().conn_type.eq(&ConnType::RDP)
     }
@@ -437,7 +436,7 @@ impl<T: InvokeUiSession> Session<T> {
             && !self.lc.read().unwrap().view_only.v
     }
 
-    #[cfg(any(feature = "flutter", target_os = "ios", test))]
+    #[cfg(any(feature = "flutter", target_os = "ios", target_os = "android", test))]
     pub fn can_send_ios_upstream_clipboard(&self) -> bool {
         let (view_only, disable_clipboard) = {
             let lc = self.lc.read().unwrap();
@@ -455,7 +454,7 @@ impl<T: InvokeUiSession> Session<T> {
         )
     }
 
-    #[cfg(any(feature = "flutter", target_os = "ios", test))]
+    #[cfg(any(feature = "flutter", target_os = "ios", target_os = "android", test))]
     pub fn send_ios_upstream_clipboard_json(&self, payload_json: &str) {
         if !self.can_send_ios_upstream_clipboard() {
             return;
@@ -1911,7 +1910,7 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str, retry: bool);
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn clipboard(&self, content: String);
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     fn clipboard_png(&self, _base64: String) {}
     fn cancel_msgbox(&self, tag: &str);
     fn switch_back(&self, id: &str);
@@ -2149,25 +2148,21 @@ impl<T: InvokeUiSession> Session<T> {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
-    #[cfg(target_os = "android")]
-    let (sender, receiver) = mpsc::unbounded_channel::<Data>();
-    #[cfg(not(target_os = "android"))]
     let (sender, mut receiver) = mpsc::unbounded_channel::<Data>();
     *handler.sender.write().unwrap() = Some(sender.clone());
     let token = crate::vibe_config::rendezvous_token_for_session(
         LocalConfig::get_option("access_token"),
     );
     let key = crate::get_key(false).await;
-    #[cfg(not(target_os = "android"))]
     if handler.is_port_forward() {
         handler.lc.write().unwrap().port_forward_mux = crate::port_forward::mux_enabled();
         if handler.is_rdp() {
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             {
-                handler.on_error("RDP is not supported on iOS");
+                handler.on_error("RDP is not supported on mobile");
                 return;
             }
-            #[cfg(not(target_os = "ios"))]
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
             {
                 let port = handler
                     .get_option("rdp_port".to_owned())
@@ -2269,7 +2264,6 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
     let _ = remote.sync_jobs_status_to_local().await;
 }
 
-#[cfg(not(target_os = "android"))]
 fn should_skip_port_forward_add(
     queues: &HashMap<i32, mpsc::UnboundedSender<Data>>,
     port: i32,
@@ -2280,7 +2274,6 @@ fn should_skip_port_forward_add(
         || queues.get(&port).map_or(false, |s| !s.is_closed())
 }
 
-#[cfg(not(target_os = "android"))]
 async fn start_one_port_forward<T: InvokeUiSession>(
     handler: Session<T>,
     port: i32,

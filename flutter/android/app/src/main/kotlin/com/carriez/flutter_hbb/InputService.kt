@@ -85,6 +85,7 @@ class InputService : AccessibilityService() {
                 "on_state_changed",
                 mapOf("name" to "input", "value" to inputState)
             )
+            VibeAndroidHostChannel.emitHostStateChanged()
         }
     }
 

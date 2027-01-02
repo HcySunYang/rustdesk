@@ -1,10 +1,12 @@
 /*
- * getifaddrs()/freeifaddrs() for Android: bionic only exports them from API 24,
- * while the jniLibs are built against the API 21 sysroot (flutter/ndk_*.sh) and
- * webrtc-util calls them whenever WebRTC gathers ICE candidates.
+ * Private RTM_GETADDR-only interface enumerator for Android 11+ (API 28+):
+ * bionic exports getifaddrs()/freeifaddrs() from API 24, so exporting those
+ * standard symbols here would collide with libc.so. Using internal private
+ * symbols `vibe_android_getifaddrs` / `vibe_android_freeifaddrs` avoids any
+ * symbol collision while letting Rust enumerate interfaces without RTM_GETLINK
+ * (which Android 11+ SELinux blocks).
  *
- * Only AF_INET and AF_INET6 entries are reported; the AF_PACKET ones the real
- * getifaddrs() also returns have no reader in this build.
+ * Only AF_INET and AF_INET6 entries are reported.
  */
 
 #include <errno.h>
@@ -289,7 +291,7 @@ static int rd_addr_cb(struct nlmsghdr *nlh, void *ctx)
     return 0;
 }
 
-void freeifaddrs(struct ifaddrs *ifa)
+void vibe_android_freeifaddrs(struct ifaddrs *ifa)
 {
     while (ifa != NULL) {
         struct ifaddrs *next = ifa->ifa_next;
@@ -298,7 +300,7 @@ void freeifaddrs(struct ifaddrs *ifa)
     }
 }
 
-int getifaddrs(struct ifaddrs **ifap)
+int vibe_android_getifaddrs(struct ifaddrs **ifap)
 {
     struct rd_addr_ctx ctx;
     int fd;
@@ -335,7 +337,7 @@ fail:
     saved = errno;
     close(fd);
     close(ctx.ioctl_fd);
-    freeifaddrs(ctx.head);
+    vibe_android_freeifaddrs(ctx.head);
     errno = saved;
     return -1;
 }

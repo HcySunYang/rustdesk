@@ -559,9 +559,6 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
             clearWaylandKeyboardPromptSuppressedForConnection(
                 sessionId.toString());
             ffi.inputModel.keyboardInputAllowed = false;
-            if (isMobile) {
-              await ffi.invokeMethod("enable_soft_keyboard", false);
-            }
           }
           showToast(translate(persistedCleared ? 'Successful' : 'Failed'));
         }));

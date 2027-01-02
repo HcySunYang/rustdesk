@@ -625,6 +625,7 @@ class VibeAccountDevice {
     if (raw.isEmpty) return 'macOS';
     final lower = raw.toLowerCase();
     if (lower.contains('mac') || lower.contains('darwin')) return 'macOS';
+    if (lower.contains('android')) return 'Android';
     if (lower.contains('ios') ||
         lower.contains('iphone') ||
         lower.contains('ipad')) {
@@ -638,7 +639,8 @@ class VibeAccountDevice {
         '${alias.toLowerCase()} ${hostname.toLowerCase()} ${platform.toLowerCase()} ${os.toLowerCase()}';
     if (combined.contains('iphone') ||
         combined.contains('ipad') ||
-        combined.contains('ios')) {
+        combined.contains('ios') ||
+        combined.contains('android')) {
       return VibeDeviceFormFactor.mobile;
     }
     if (combined.contains('studio') ||
@@ -1814,15 +1816,44 @@ class LiveVibeAuthPersistence implements VibeAuthPersistence {
 
   @override
   Future<Map<String, dynamic>> getDeviceInfo() async {
-    var hostname = isIOS ? 'iPhone' : 'Mac';
-    var osVersion = isIOS ? 'iOS' : 'macOS';
+    var hostname = isIOS ? 'iPhone' : (isAndroid ? 'Android' : 'Mac');
+    var osVersion = isIOS ? 'iOS' : (isAndroid ? 'Android' : 'macOS');
+    if (isAndroid) {
+      try {
+        final rawLoginInfo = bind.mainGetLoginDeviceInfo();
+        final decoded = jsonDecode(rawLoginInfo);
+        if (decoded is Map) {
+          final nativeName = (decoded['name'] ?? '').toString().trim();
+          if (nativeName.isNotEmpty &&
+              nativeName.toLowerCase() != 'localhost' &&
+              nativeName.toLowerCase() != 'flutter') {
+            hostname = nativeName;
+          }
+        }
+      } catch (_) {}
+    }
     try {
-      hostname = Platform.localHostname;
-      osVersion = Platform.operatingSystemVersion;
+      final localHost = Platform.localHostname.trim();
+      if (!isAndroid ||
+          (hostname == 'Android' &&
+              localHost.isNotEmpty &&
+              localHost.toLowerCase() != 'localhost')) {
+        hostname = localHost;
+      }
+      final rawOs = Platform.operatingSystemVersion.trim();
+      if (isAndroid) {
+        osVersion = rawOs.isEmpty
+            ? 'Android'
+            : (rawOs.toLowerCase().contains('android')
+                ? rawOs
+                : 'Android $rawOs');
+      } else if (rawOs.isNotEmpty) {
+        osVersion = rawOs;
+      }
     } catch (_) {}
     return {
       'os': osVersion,
-      'type': isIOS ? 'mobile' : 'desktop',
+      'type': (isIOS || isAndroid) ? 'mobile' : 'desktop',
       'name': hostname,
     };
   }

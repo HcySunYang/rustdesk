@@ -1672,7 +1672,7 @@ impl InvokeUiSession for FlutterHandler {
         );
     }
 
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     fn clipboard_png(&self, base64: String) {
         self.push_event("clipboard", &[("format", "png"), ("base64", &base64)], &[]);
     }
@@ -2049,21 +2049,29 @@ fn try_send_close_event(event_stream: &Option<StreamSink<EventToUI>>) {
 
 #[cfg(not(target_os = "ios"))]
 pub fn update_text_clipboard_required() {
+    #[cfg(not(target_os = "android"))]
+    let kvm_required = crate::vibe_kvm::is_text_clipboard_required();
+    #[cfg(target_os = "android")]
+    let kvm_required = false;
     let is_required = sessions::get_sessions()
         .iter()
         .filter(|s| s.connection_round_state.lock().unwrap().is_connected())
         .any(|s| s.is_default() && s.is_text_clipboard_required())
-        || crate::vibe_kvm::is_text_clipboard_required();
+        || kvm_required;
     Client::set_is_text_clipboard_required(is_required);
 }
 
 #[cfg(feature = "unix-file-copy-paste")]
 pub fn update_file_clipboard_required() {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let kvm_required = crate::vibe_kvm::is_file_clipboard_required();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let kvm_required = false;
     let is_required = sessions::get_sessions()
         .iter()
         .filter(|s| s.connection_round_state.lock().unwrap().is_connected())
         .any(|s| s.is_default() && s.is_file_clipboard_required())
-        || crate::vibe_kvm::is_file_clipboard_required();
+        || kvm_required;
     Client::set_is_file_clipboard_required(is_required);
 }
 
@@ -2115,6 +2123,7 @@ fn send_clipboard_msg_impl(msg: Message, _is_file: bool, except_session_id: Opti
             s.send(Data::Message(msg.clone()));
         }
     }
+    #[cfg(not(target_os = "android"))]
     crate::vibe_kvm::forward_clipboard_msg(&msg, _is_file, except_session_id);
 }
 

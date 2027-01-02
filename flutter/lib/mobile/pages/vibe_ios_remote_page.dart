@@ -12,6 +12,7 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/common/vibe_mobile_host_channel.dart';
 import 'package:flutter_hbb/common/vibe_p2p_diagnostics.dart';
 import 'package:flutter_hbb/common/vibe_port_forward_controller.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
@@ -478,13 +479,18 @@ abstract class VibeIosPipHostBackend {
 class _MethodChannelVibeIosPipHostBackend implements VibeIosPipHostBackend {
   const _MethodChannelVibeIosPipHostBackend();
 
-  static const MethodChannel _channel = MethodChannel('viberemote/ios_host');
+  MethodChannel get _channel => VibeMobileHostChannel.hostChannel;
+  bool get _isAndroid =>
+      _channel.name == VibeMobileHostChannel.androidHostChannel.name;
 
   @override
   Future<bool> isPipSupported() async {
     try {
-      return await _channel.invokeMethod<bool>('vibeIosIsPipSupported') ??
-          false;
+      final method = VibeMobileHostChannel.resolveMethodName(
+        'isPipSupported',
+        android: _isAndroid,
+      );
+      return await _channel.invokeMethod<bool>(method) ?? false;
     } catch (_) {
       return false;
     }
@@ -496,8 +502,12 @@ class _MethodChannelVibeIosPipHostBackend implements VibeIosPipHostBackend {
     bool? autoStart,
   }) async {
     try {
+      final method = VibeMobileHostChannel.resolveMethodName(
+        'startPip',
+        android: _isAndroid,
+      );
       final raw = await _channel.invokeMethod<dynamic>(
-        'vibeIosStartPip',
+        method,
         <String, dynamic>{
           if (handleId != null && handleId != 0) 'handleId': handleId,
           if (autoStart != null) 'autoStart': autoStart,
@@ -518,8 +528,12 @@ class _MethodChannelVibeIosPipHostBackend implements VibeIosPipHostBackend {
   @override
   Future<bool> stopPip({bool teardown = false}) async {
     try {
+      final method = VibeMobileHostChannel.resolveMethodName(
+        'stopPip',
+        android: _isAndroid,
+      );
       return await _channel.invokeMethod<bool>(
-            'vibeIosStopPip',
+            method,
             <String, dynamic>{'teardown': teardown},
           ) ??
           false;
@@ -535,8 +549,12 @@ class _MethodChannelVibeIosPipHostBackend implements VibeIosPipHostBackend {
     bool? sessionActive,
   }) async {
     try {
+      final method = VibeMobileHostChannel.resolveMethodName(
+        'setPipAutoStart',
+        android: _isAndroid,
+      );
       return await _channel.invokeMethod<bool>(
-            'vibeIosSetPipAutoStart',
+            method,
             <String, dynamic>{
               'enabled': enabled,
               if (handleId != null && handleId != 0) 'handleId': handleId,
@@ -552,8 +570,11 @@ class _MethodChannelVibeIosPipHostBackend implements VibeIosPipHostBackend {
   @override
   Future<bool> getPipAutoStart() async {
     try {
-      return await _channel.invokeMethod<bool>('vibeIosGetPipAutoStart') ??
-          false;
+      final method = VibeMobileHostChannel.resolveMethodName(
+        'getPipAutoStart',
+        android: _isAndroid,
+      );
+      return await _channel.invokeMethod<bool>(method) ?? false;
     } catch (_) {
       return false;
     }
@@ -1335,10 +1356,8 @@ class VibeIosRemotePage extends StatefulWidget {
 
 class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     with WidgetsBindingObserver, SingleTickerProviderStateMixin {
-  static const MethodChannel _iosHostChannel =
-      MethodChannel('viberemote/ios_host');
-  static const EventChannel _iosEventsChannel =
-      EventChannel('viberemote/ios_events');
+  MethodChannel get _iosHostChannel => VibeMobileHostChannel.hostChannel;
+  EventChannel get _iosEventsChannel => VibeMobileHostChannel.eventsChannel;
 
   final _uniqueKey = UniqueKey();
   final _blockableOverlayState = BlockableOverlayState();
@@ -1549,7 +1568,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _pipController = VibeIosPipStateController()..addListener(_onPipStateChanged);
     gFFI.iosPipSoftFrameCallback = _pipController.onSoftRgbaFrame;
     _clipboardCoordinator = VibeIosClipboardCoordinator(
-      bridge: const MethodChannelVibeIosClipboardBridge(_iosHostChannel),
+      bridge: const MethodChannelVibeIosClipboardBridge(),
       sendUpstreamClipboard: (jsonPayload) => bind.sessionSetCommon(
         sessionId: _ownedSessionId,
         key: 'vibe-ios-send-clipboard',
@@ -1694,6 +1713,9 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
     _subscribeIosNativeEvents();
     unawaited(_queryInitialExternalPeripherals());
+    if (isAndroid) {
+      unawaited(VibeMobileHostChannel.setClientSessionActive(true));
+    }
   }
 
   @override
@@ -1742,6 +1764,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       gFFI.iosPipSoftFrameCallback = null;
       gFFI.setIosBackgroundRenderPaused(false);
       unawaited(_pipController.stopPip(teardown: true));
+      if (isAndroid) {
+        // Synchronously release ROLE_CLIENT_SESSION before any await so a
+        // rapid reconnect / route replacement strictly preserves [true, false, true]
+        // FIFO ordering on `VibeMobileHostChannel`.
+        unawaited(VibeMobileHostChannel.setClientSessionActive(false));
+      }
       unawaited(gFFI.iosRenderTexture.hideAll());
       // Synchronously dispatch teardown before any awaits so backgrounding
       // during pop cannot leak an active session; when virtual modifiers were
@@ -1782,7 +1810,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     gFFI.inputModel.listenToMouse(false);
     gFFI.imageModel.disposeImage();
     gFFI.cursorModel.disposeImages();
-    await gFFI.invokeMethod('enable_soft_keyboard', true);
     inputModel.keyboardInputAllowed = true;
     await gFFI.close();
     gFFI.dialogManager.dismissAll();
@@ -1966,8 +1993,11 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
   Future<void> _queryInitialExternalPeripherals() async {
     try {
-      final raw = await _iosHostChannel
-          .invokeMethod<dynamic>('vibeIosGetInputPeripherals');
+      final method = VibeMobileHostChannel.resolveMethodName(
+        'getInputPeripherals',
+        android: isAndroid,
+      );
+      final raw = await _iosHostChannel.invokeMethod<dynamic>(method);
       if (!mounted || raw is! Map) return;
       _applyExternalPeripheralState(
         VibeIosExternalPeripheralState.fromMap(raw),
@@ -2241,10 +2271,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         return;
       }
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
-      if (gFFI.chatModel.chatWindowOverlayEntry == null &&
-          gFFI.ffiModel.pi.version.isNotEmpty) {
-        gFFI.invokeMethod('enable_soft_keyboard', false);
-      }
       _iosKeyboardWorkaroundTimer?.cancel();
       _iosKeyboardWorkaroundTimer = Timer(const Duration(milliseconds: 100), () {
         if (!mounted ||
@@ -2589,7 +2615,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
   void _activateImeFocus() {
     inputModel.keyboardInputAllowed = true;
-    gFFI.invokeMethod('enable_soft_keyboard', true);
     _directImeController.reset();
     _softKbTimer?.cancel();
     _softKbTimer = Timer(kMobileDelaySoftKeyboardFocus, () {
@@ -2623,7 +2648,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     } else {
       _softKbTimer?.cancel();
       _mobileFocusNode.unfocus();
-      gFFI.invokeMethod('enable_soft_keyboard', false);
     }
   }
 
@@ -2642,7 +2666,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     } else {
       _softKbTimer?.cancel();
       _mobileFocusNode.unfocus();
-      gFFI.invokeMethod('enable_soft_keyboard', false);
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
     }
   }
@@ -2652,7 +2675,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _softKbTimer = null;
     _virtualKeyboardController.clearModifiers();
     _mobileFocusNode.unfocus();
-    gFFI.invokeMethod('enable_soft_keyboard', false);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
     if (_keyboardDockOpen && mounted) {
       setState(() => _keyboardDockOpen = false);
@@ -4576,8 +4598,10 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     gFFI.inputModel.listenToMouse(false);
     gFFI.imageModel.disposeImage();
     gFFI.cursorModel.disposeImages();
-    await gFFI.invokeMethod('enable_soft_keyboard', true);
     inputModel.keyboardInputAllowed = true;
+    if (isAndroid) {
+      unawaited(VibeMobileHostChannel.setClientSessionActive(false));
+    }
     await bind.sessionClose(sessionId: _ownedSessionId);
     await gFFI.close(closeSession: false);
     gFFI.dialogManager.dismissAll();

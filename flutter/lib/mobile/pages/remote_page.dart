@@ -30,18 +30,10 @@ import './vibe_ios_remote_page.dart';
 
 final initText = '1' * 1024;
 
-// Workaround for Android (default input method, Microsoft SwiftKey keyboard) when using physical keyboard.
-// When connecting a physical keyboard, `KeyEvent.physicalKey.usbHidUsage` are wrong is using Microsoft SwiftKey keyboard.
-// https://github.com/flutter/flutter/issues/159384
-// https://github.com/flutter/flutter/issues/159383
-void _disableAndroidSoftKeyboard({bool? isKeyboardVisible}) {
-  if (isAndroid) {
-    if (isKeyboardVisible != true) {
-      // `enable_soft_keyboard` will be set to `true` when clicking the keyboard icon, in `openKeyboard()`.
-      gFFI.invokeMethod("enable_soft_keyboard", false);
-    }
-  }
-}
+// Window-level `FLAG_ALT_FOCUSABLE_IM` locking was intentionally removed on
+// Android (`spec.md` §3.3 / Decision D5): soft keyboard visibility is driven
+// strictly by Flutter focus so password/2FA dialogs are never locked out.
+void _disableAndroidSoftKeyboard({bool? isKeyboardVisible}) {}
 
 bool handleMobileLocalKeyEvent(KeyEvent event,
     {required bool remoteFocused, required InputModel inputModel}) {
@@ -260,7 +252,6 @@ class _RemotePageState extends State<_LegacyMobileRemotePage>
     gFFI.inputModel.listenToMouse(false);
     gFFI.imageModel.disposeImage();
     gFFI.cursorModel.disposeImages();
-    await gFFI.invokeMethod("enable_soft_keyboard", true);
     _mobileFocusNode.dispose();
     _physicalFocusNode.dispose();
     clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
@@ -419,7 +410,6 @@ class _RemotePageState extends State<_LegacyMobileRemotePage>
 
     // Ensure soft keyboard is not active before user confirms.
     _showEdit = false;
-    gFFI.invokeMethod("enable_soft_keyboard", false);
     _mobileFocusNode.unfocus();
     _physicalFocusNode.requestFocus();
     setState(() {});
@@ -441,11 +431,6 @@ class _RemotePageState extends State<_LegacyMobileRemotePage>
   void onSoftKeyboardChanged(bool visible) {
     if (!visible) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
-      // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
-      if (gFFI.chatModel.chatWindowOverlayEntry == null &&
-          gFFI.ffiModel.pi.version.isNotEmpty) {
-        gFFI.invokeMethod("enable_soft_keyboard", false);
-      }
 
       // Workaround for iOS: physical keyboard input fails after virtual keyboard is hidden
       // https://github.com/flutter/flutter/issues/39900
@@ -618,7 +603,6 @@ class _RemotePageState extends State<_LegacyMobileRemotePage>
 
   void _openKeyboardUnlocked() {
     inputModel.keyboardInputAllowed = true;
-    gFFI.invokeMethod("enable_soft_keyboard", true);
     // destroy first, so that our _value trick can work
     _value = initText;
     _textController.text = _value;
@@ -694,7 +678,6 @@ class _RemotePageState extends State<_LegacyMobileRemotePage>
                 setState(() {
                   if (keyboardIsVisible) {
                     _showEdit = false;
-                    gFFI.invokeMethod("enable_soft_keyboard", false);
                     _mobileFocusNode.unfocus();
                     _physicalFocusNode.requestFocus();
                   } else if (_showGestureHelp) {

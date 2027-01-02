@@ -447,11 +447,11 @@ pub async fn current_gateway_and_local_ipv4() -> Option<(Ipv4Addr, Ipv4Addr)> {
 }
 
 async fn resolve_gateway_and_local_ipv4() -> Option<(Ipv4Addr, Ipv4Addr)> {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         None
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
         let gw_ip = tokio::task::spawn_blocking(|| {
             default_net::get_default_gateway()

@@ -379,6 +379,31 @@ pub fn close(id: i32) {
     };
 }
 
+/// Process-wide authoritative close for all registered incoming connections
+/// (including authorized active sessions and pending-approval sessions).
+///
+/// Safe to call directly from Android JNI (`Java_ffi_FFI_stopService`) even
+/// after `MainActivity` / Flutter engine has been destroyed.
+#[cfg(not(any(target_os = "ios")))]
+pub fn close_all() -> usize {
+    let senders: Vec<(i32, UnboundedSender<Data>)> = {
+        let clients = CLIENTS.read().unwrap_or_else(|e| e.into_inner());
+        clients
+            .iter()
+            .map(|(&id, client)| (id, client.tx.clone()))
+            .collect()
+    };
+    let mut closed = 0usize;
+    for (id, tx) in senders {
+        if tx.send(Data::Close).is_ok() {
+            closed += 1;
+        } else {
+            log::debug!("close_all: connection {} channel already closed", id);
+        }
+    }
+    closed
+}
+
 /// Like `close`, but says the CM's WINDOW closed rather than a person disconnecting this peer.
 /// See `ipc::Data::CmWindowClosed`.
 #[cfg(target_os = "linux")]
@@ -1910,5 +1935,74 @@ mod tests {
                 _ => panic!("unexpected data"),
             }
         });
+    }
+
+    #[test]
+    #[cfg(not(any(target_os = "ios")))]
+    fn close_all_delivers_close_to_authorized_and_pending_clients_without_ui() {
+        fn make_test_client(
+            id: i32,
+            authorized: bool,
+            is_file_transfer: bool,
+            tx: UnboundedSender<Data>,
+        ) -> Client {
+            Client {
+                id,
+                authorized,
+                disconnected: false,
+                is_file_transfer,
+                is_view_camera: false,
+                is_terminal: false,
+                port_forward: String::new(),
+                name: format!("peer-{}", id),
+                avatar: String::new(),
+                peer_id: format!("peer-id-{}", id),
+                keyboard: true,
+                clipboard: true,
+                audio: true,
+                file: true,
+                restart: false,
+                recording: false,
+                block_input: false,
+                privacy_mode: false,
+                from_switch: false,
+                in_voice_call: false,
+                incoming_voice_call: false,
+                tx,
+            }
+        }
+
+        let ids = [-91001, -91002, -91003, -91004];
+        struct CleanupGuard<'a>(&'a [i32]);
+        impl Drop for CleanupGuard<'_> {
+            fn drop(&mut self) {
+                let mut clients = CLIENTS.write().unwrap_or_else(|e| e.into_inner());
+                for id in self.0 {
+                    clients.remove(id);
+                }
+            }
+        }
+        let _guard = CleanupGuard(&ids);
+
+        let (tx_desktop, mut rx_desktop) = unbounded_channel();
+        let (tx_file, mut rx_file) = unbounded_channel();
+        let (tx_pending, mut rx_pending) = unbounded_channel();
+        let (tx_stale, rx_stale) = unbounded_channel();
+        drop(rx_stale); // Simulate an already-closed connection channel.
+
+        {
+            let mut clients = CLIENTS.write().unwrap_or_else(|e| e.into_inner());
+            clients.insert(ids[0], make_test_client(ids[0], true, false, tx_desktop));
+            clients.insert(ids[1], make_test_client(ids[1], true, true, tx_file));
+            clients.insert(ids[2], make_test_client(ids[2], false, false, tx_pending));
+            clients.insert(ids[3], make_test_client(ids[3], true, false, tx_stale));
+        }
+
+        let closed = super::close_all();
+        assert_eq!(closed, 3);
+
+        assert!(matches!(rx_desktop.try_recv(), Ok(Data::Close)));
+        assert!(matches!(rx_file.try_recv(), Ok(Data::Close)));
+        assert!(matches!(rx_pending.try_recv(), Ok(Data::Close)));
     }
 }

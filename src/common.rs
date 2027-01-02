@@ -992,6 +992,78 @@ pub fn hostname() -> String {
     return DEVICE_NAME.lock().unwrap().clone();
 }
 
+#[cfg(target_os = "android")]
+fn read_android_sysprop(name: &str) -> String {
+    use std::ffi::CString;
+    extern "C" {
+        fn __system_property_get(
+            name: *const std::os::raw::c_char,
+            value: *mut std::os::raw::c_char,
+        ) -> std::os::raw::c_int;
+    }
+    let Ok(cname) = CString::new(name) else {
+        return String::new();
+    };
+    let mut buf = [0u8; 92]; // PROP_VALUE_MAX = 92 in Android bionic
+    let len = unsafe {
+        __system_property_get(
+            cname.as_ptr(),
+            buf.as_mut_ptr() as *mut std::os::raw::c_char,
+        )
+    };
+    if len <= 0 {
+        return String::new();
+    }
+    let len = (len as usize).min(buf.len() - 1);
+    String::from_utf8_lossy(&buf[..len]).trim().to_owned()
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn format_android_os_label(release: &str, sdk: &str) -> String {
+    let rel = release.trim();
+    let sdk = sdk.trim();
+    match (rel.is_empty(), sdk.is_empty()) {
+        (false, false) => format!("android / Android {rel} (API {sdk})"),
+        (false, true) => format!("android / Android {rel}"),
+        (true, false) => format!("android / Android (API {sdk})"),
+        (true, true) => "android / Android".to_owned(),
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn format_android_device_model(
+    device_name: &str,
+    brand: &str,
+    manufacturer: &str,
+    model: &str,
+) -> String {
+    let clean_name = device_name.trim();
+    if !clean_name.is_empty()
+        && !clean_name.eq_ignore_ascii_case("localhost")
+        && !clean_name.eq_ignore_ascii_case("flutter")
+    {
+        return clean_name.to_owned();
+    }
+    let vendor = if !brand.trim().is_empty() {
+        brand.trim()
+    } else {
+        manufacturer.trim()
+    };
+    let model = model.trim();
+    match (vendor.is_empty(), model.is_empty()) {
+        (false, false) => {
+            if model.to_ascii_lowercase().starts_with(&vendor.to_ascii_lowercase()) {
+                model.to_owned()
+            } else {
+                format!("{vendor} {model}")
+            }
+        }
+        (true, false) => model.to_owned(),
+        (false, true) => vendor.to_owned(),
+        (true, true) => "Android".to_owned(),
+    }
+}
+
 #[inline]
 pub fn get_sysinfo() -> serde_json::Value {
     use hbb_common::sysinfo::System;
@@ -1012,13 +1084,28 @@ pub fn get_sysinfo() -> serde_json::Value {
     };
     let num_cpus = num_cpus::get();
     let num_pcpus = num_cpus::get_physical();
-    let mut os = system.distribution_id();
-    os = format!("{} / {}", os, system.long_os_version().unwrap_or_default());
-    #[cfg(windows)]
-    {
-        os = format!("{os} - {}", system.os_version().unwrap_or_default());
-    }
-    let hostname = hostname(); // sys.hostname() return localhost on android in my test
+    #[cfg(target_os = "android")]
+    let (os, hostname) = {
+        let release = read_android_sysprop("ro.build.version.release");
+        let sdk = read_android_sysprop("ro.build.version.sdk");
+        let brand = read_android_sysprop("ro.product.brand");
+        let manufacturer = read_android_sysprop("ro.product.manufacturer");
+        let model = read_android_sysprop("ro.product.model");
+        (
+            format_android_os_label(&release, &sdk),
+            format_android_device_model(&hostname(), &brand, &manufacturer, &model),
+        )
+    };
+    #[cfg(not(target_os = "android"))]
+    let (os, hostname) = {
+        let mut os = system.distribution_id();
+        os = format!("{} / {}", os, system.long_os_version().unwrap_or_default());
+        #[cfg(windows)]
+        {
+            os = format!("{os} - {}", system.os_version().unwrap_or_default());
+        }
+        (os, hostname())
+    };
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let out;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3143,6 +3230,40 @@ mod tests {
         self,
         time::{interval, interval_at, sleep, Duration, Instant, Interval},
     };
+
+    #[test]
+    fn android_sysinfo_formats_real_os_and_device_model() {
+        assert_eq!(
+            format_android_os_label("15", "35"),
+            "android / Android 15 (API 35)"
+        );
+        assert_eq!(format_android_os_label("14", ""), "android / Android 14");
+        assert_eq!(format_android_os_label("", "34"), "android / Android (API 34)");
+        assert_eq!(format_android_os_label("", ""), "android / Android");
+
+        // Preserves explicit user/Flutter device name when non-generic.
+        assert_eq!(
+            format_android_device_model("Pixel-8-Pro", "google", "Google", "Pixel 8 Pro"),
+            "Pixel-8-Pro"
+        );
+        // Falls back to vendor + model when device_name is empty or generic.
+        assert_eq!(
+            format_android_device_model("", "google", "Google", "Pixel 8 Pro"),
+            "google Pixel 8 Pro"
+        );
+        assert_eq!(
+            format_android_device_model("localhost", "Xiaomi", "Xiaomi", "Xiaomi 14"),
+            "Xiaomi 14"
+        );
+        assert_eq!(
+            format_android_device_model("Flutter", "", "Samsung", "SM-S9280"),
+            "Samsung SM-S9280"
+        );
+        assert_eq!(
+            format_android_device_model("", "", "", ""),
+            "Android"
+        );
+    }
 
     #[test]
     fn relay_uuid_rejects_control_bytes_but_not_other_id_formats() {

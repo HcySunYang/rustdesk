@@ -50,7 +50,7 @@
         {
           "id": "AND-2",
           "title": "Rust 双模解锁、单一 VibeForegroundService、防崩解耦与 Flutter 统一 3-Tab MVP 闭环",
-          "status": "todo",
+          "status": "done",
           "depends": [
             "AND-1"
           ],

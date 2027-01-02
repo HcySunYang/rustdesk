@@ -1227,7 +1227,7 @@ void main() {
         tester.view.resetDevicePixelRatio();
       });
 
-      expect(useVibeGlassUi, isMacOS || isIOS);
+      expect(useVibeGlassUi, isMacOS || isIOS || isAndroid);
 
       for (final widgetUnderTest in <Widget>[
         VibeGlassLoadingCard(

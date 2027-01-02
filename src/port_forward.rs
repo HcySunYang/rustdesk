@@ -16,7 +16,7 @@ use hbb_common::{
 };
 use base::message_proto::*;
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn run_rdp(port: u16, name: &str) {
     std::process::Command::new("cmdkey")
         .arg("/delete:localhost")
@@ -54,7 +54,7 @@ fn run_rdp(port: u16, name: &str) {
 }
 
 // Show the peer identity with its hostname, using the ID when no alias exists.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn rdp_display_name(lc: &Arc<RwLock<LoginConfigHandler>>, id: &str) -> String {
     let lc = lc.read().unwrap();
     let alias = lc
@@ -71,10 +71,10 @@ fn rdp_display_name(lc: &Arc<RwLock<LoginConfigHandler>>, id: &str) -> String {
     }
 }
 
-#[cfg(any(target_os = "ios", test))]
-fn validate_ios_local_port(port: i32) -> ResultType<u16> {
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+fn validate_mobile_local_port(port: i32) -> ResultType<u16> {
     if !(1..=65535).contains(&port) {
-        bail!("Invalid local port for iOS port forward: {}", port);
+        bail!("Invalid local port for mobile port forward: {}", port);
     }
     Ok(port as u16)
 }
@@ -91,16 +91,16 @@ pub async fn listen(
     remote_host: String,
     remote_port: i32,
 ) -> ResultType<()> {
-    #[cfg(target_os = "ios")]
-    let port = i32::from(validate_ios_local_port(port)?);
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    let port = i32::from(validate_mobile_local_port(port)?);
     let listener = tcp::new_listener(format!("127.0.0.1:{}", port), true).await?;
     let addr = listener.local_addr()?;
     log::info!("listening on port {:?}", addr);
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let is_rdp = port == 0;
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     let is_rdp = false;
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if is_rdp {
         run_rdp(addr.port(), &rdp_display_name(&lc, &id));
     }
@@ -161,7 +161,7 @@ pub async fn listen(
                     Some(Data::Close) | None => {
                         break;
                     }
-                    #[cfg(not(target_os = "ios"))]
+                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
                     Some(Data::NewRDP) => {
                         println!("receive run_rdp from ui_receiver");
                         run_rdp(addr.port(), &rdp_display_name(&lc, &id));
@@ -856,12 +856,12 @@ mod login_tests {
     }
 
     #[test]
-    fn validate_ios_local_port_rejects_rdp_zero_and_out_of_range() {
-        assert!(validate_ios_local_port(0).is_err());
-        assert!(validate_ios_local_port(-1).is_err());
-        assert!(validate_ios_local_port(65536).is_err());
-        assert_eq!(validate_ios_local_port(1).unwrap(), 1);
-        assert_eq!(validate_ios_local_port(3000).unwrap(), 3000);
-        assert_eq!(validate_ios_local_port(65535).unwrap(), 65535);
+    fn validate_mobile_local_port_rejects_rdp_zero_and_out_of_range() {
+        assert!(validate_mobile_local_port(0).is_err());
+        assert!(validate_mobile_local_port(-1).is_err());
+        assert!(validate_mobile_local_port(65536).is_err());
+        assert_eq!(validate_mobile_local_port(1).unwrap(), 1);
+        assert_eq!(validate_mobile_local_port(3000).unwrap(), 3000);
+        assert_eq!(validate_mobile_local_port(65535).unwrap(), 65535);
     }
 }

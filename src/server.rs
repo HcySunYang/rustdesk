@@ -744,6 +744,31 @@ pub fn check_zombie() {
     });
 }
 
+#[cfg(target_os = "android")]
+static ANDROID_SERVER_STARTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Atomically claims the process-wide Android host server start slot.
+/// Returns `true` strictly once across the entire process lifetime so toggling
+/// remote assistance off (`stopSelf()`) and back on never spawns duplicate
+/// Tokio runtimes, `RendezvousMediator::start_all()` loops, or Tailscale listeners.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn claim_android_server_start_once(started: &std::sync::atomic::AtomicBool) -> bool {
+    started
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_ok()
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn try_claim_android_server_start() -> bool {
+    claim_android_server_start_once(&ANDROID_SERVER_STARTED)
+}
+
 /// Start the host server that allows the remote peer to control the current machine.
 ///
 /// # Arguments
@@ -961,6 +986,37 @@ mod relay_sndbuf_tests {
         let (_accepted, _) = accept_res.unwrap();
         assert!(matches!(stream, Stream::Tcp(_)));
         assert_eq!(RELAY_TCP_SEND_BUFFER_BYTES, 96 * 1024);
+    }
+
+    #[test]
+    fn android_server_start_guard_claims_strictly_once_across_repeated_and_concurrent_calls() {
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let flag = Arc::new(AtomicBool::new(false));
+        assert!(claim_android_server_start_once(&flag));
+        assert!(!claim_android_server_start_once(&flag));
+        assert!(!claim_android_server_start_once(&flag));
+
+        let concurrent_flag = Arc::new(AtomicBool::new(false));
+        let wins = Arc::new(AtomicUsize::new(0));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let f = concurrent_flag.clone();
+                let w = wins.clone();
+                std::thread::spawn(move || {
+                    if claim_android_server_start_once(&f) {
+                        w.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(wins.load(Ordering::SeqCst), 1);
     }
 }
 

@@ -803,7 +803,8 @@ impl Connection {
             restart: Self::permission(keys::OPTION_ENABLE_REMOTE_RESTART, &control_permissions),
             recording: Self::permission(keys::OPTION_ENABLE_RECORD_SESSION, &control_permissions),
             block_input: Self::permission(keys::OPTION_ENABLE_BLOCK_INPUT, &control_permissions),
-            privacy_mode: Self::permission(keys::OPTION_ENABLE_PRIVACY_MODE, &control_permissions),
+            privacy_mode: privacy_mode::is_privacy_mode_supported()
+                && Self::permission(keys::OPTION_ENABLE_PRIVACY_MODE, &control_permissions),
             #[cfg(windows)]
             privacy_preparation: None,
             control_permissions,
@@ -1475,6 +1476,7 @@ impl Connection {
                                 }
                             } else if &name == "file" {
                                 conn.file = enabled;
+                                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                                 if conn.disable_video {
                                     crate::vibe_kvm::host::set_file_transfer_allowed(
                                         conn.inner.id(),
@@ -1772,11 +1774,14 @@ impl Connection {
                         }
                         Some(message::Union::PeerInfo(_pi)) => {
                             if conn.disable_video {
-                                let snapshot_msg =
-                                    crate::vibe_kvm::host::on_displays_changed(conn.inner.id());
-                                if let Err(err) = conn.stream.send(&snapshot_msg).await {
-                                    conn.on_close(&err.to_string(), false).await;
-                                    break;
+                                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                {
+                                    let snapshot_msg =
+                                        crate::vibe_kvm::host::on_displays_changed(conn.inner.id());
+                                    if let Err(err) = conn.stream.send(&snapshot_msg).await {
+                                        conn.on_close(&err.to_string(), false).await;
+                                        break;
+                                    }
                                 }
                                 continue;
                             } else {
@@ -3153,21 +3158,24 @@ impl Connection {
             res.set_peer_info(pi);
             self.update_codec_on_login();
         } else if self.disable_video {
-            let logical_displays = crate::vibe_kvm::host::query_logical_displays();
-            let (display_infos, primary_display_idx) =
-                crate::vibe_kvm::host::logical_displays_to_display_infos(&logical_displays);
-            crate::vibe_kvm::host::register_connection(
-                self.inner.id(),
-                self.inner.clone(),
-                logical_displays,
-            );
-            crate::vibe_kvm::host::set_file_transfer_allowed(
-                self.inner.id(),
-                self.file_transfer_enabled(),
-            );
-            self.display_idx = primary_display_idx;
-            pi.displays = display_infos;
-            pi.current_display = self.display_idx as _;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                let logical_displays = crate::vibe_kvm::host::query_logical_displays();
+                let (display_infos, primary_display_idx) =
+                    crate::vibe_kvm::host::logical_displays_to_display_infos(&logical_displays);
+                crate::vibe_kvm::host::register_connection(
+                    self.inner.id(),
+                    self.inner.clone(),
+                    logical_displays,
+                );
+                crate::vibe_kvm::host::set_file_transfer_allowed(
+                    self.inner.id(),
+                    self.file_transfer_enabled(),
+                );
+                self.display_idx = primary_display_idx;
+                pi.displays = display_infos;
+                pi.current_display = self.display_idx as _;
+            }
             res.set_peer_info(pi);
             sub_service = true;
         } else {
@@ -5321,6 +5329,9 @@ impl Connection {
                         }
                     }
                     Some(misc::Union::KvmControl(ctrl)) => {
+                        #[cfg(any(target_os = "android", target_os = "ios"))]
+                        let _ = ctrl;
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         match ctrl.union {
                             Some(kvm_control::Union::EnterRemote(enter)) => {
                                 if self.disable_video && self.peer_keyboard_enabled() {
@@ -6434,16 +6445,19 @@ impl Connection {
                             .unwrap()
                             .unsubscribe_video_and_audio(self.inner.id());
                     }
-                    let logical_displays = crate::vibe_kvm::host::query_logical_displays();
-                    crate::vibe_kvm::host::register_connection(
-                        self.inner.id(),
-                        self.inner.clone(),
-                        logical_displays,
-                    );
-                    crate::vibe_kvm::host::set_file_transfer_allowed(
-                        self.inner.id(),
-                        self.file_transfer_enabled(),
-                    );
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    {
+                        let logical_displays = crate::vibe_kvm::host::query_logical_displays();
+                        crate::vibe_kvm::host::register_connection(
+                            self.inner.id(),
+                            self.inner.clone(),
+                            logical_displays,
+                        );
+                        crate::vibe_kvm::host::set_file_transfer_allowed(
+                            self.inner.id(),
+                            self.file_transfer_enabled(),
+                        );
+                    }
                     #[cfg(target_os = "macos")]
                     if self.peer_keyboard_enabled() {
                         crate::vibe_desk_sync::on_host_peer_connected(
@@ -6475,6 +6489,7 @@ impl Connection {
                             qos.user_set_relay(self.inner.id(), self.is_relay);
                             qos.user_video_ack_required(self.inner.id(), self.video_ack_required);
                         }
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         crate::vibe_kvm::host::unregister_connection(self.inner.id());
                         #[cfg(target_os = "macos")]
                         crate::vibe_desk_sync::on_host_peer_disconnected(self.inner.id());
@@ -6596,6 +6611,7 @@ impl Connection {
         if let Ok(q) = o.enable_file_transfer.enum_value() {
             if q != BoolOption::NotSet {
                 self.enable_file_transfer = q == BoolOption::Yes;
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if self.disable_video {
                     crate::vibe_kvm::host::set_file_transfer_allowed(
                         self.inner.id(),
@@ -7038,10 +7054,10 @@ impl Connection {
         self.closed = true;
         #[cfg(target_os = "macos")]
         input_service::release_remote_mouse_buttons_for_conn(self.inner.id());
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if crate::vibe_kvm::host::unregister_connection(self.inner.id())
             && self.peer_keyboard_enabled()
         {
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             input_service::release_device_modifiers();
         }
         #[cfg(target_os = "macos")]

@@ -345,7 +345,7 @@ impl RendezvousMediator {
         tokio::spawn(async move {
             crate::vibe_p2p::start_controlled_signaling(server_p2p).await;
         });
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "android"))]
         tokio::spawn(async move {
             crate::vibe_p2p::upgrade::ensure_network_change_monitor_started();
             let mut net_rx = crate::vibe_p2p::upgrade::subscribe_network_changes();
@@ -375,6 +375,7 @@ impl RendezvousMediator {
                 allow_err!(super::lan::start_listening());
             });
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         scrap::codec::test_av1();
         *LAST_NOT_DEPLOYED_REGISTER.lock().await = None;
         loop {

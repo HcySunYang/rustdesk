@@ -408,10 +408,8 @@ pub async fn run_channel<R, W>(
     log::debug!("port forward channel {} ended: {:?} / {:?}", id, first, second);
 }
 
-#[cfg(not(target_os = "android"))]
 pub use tunnel::{Claim, Tunnel};
 
-#[cfg(not(target_os = "android"))]
 mod tunnel {
     use super::*;
     use crate::client::Interface;

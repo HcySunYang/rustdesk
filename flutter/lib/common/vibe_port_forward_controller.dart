@@ -3,7 +3,9 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_hbb/common.dart' show isIOS, mainGetLocalBoolOptionSync;
+import 'package:flutter_hbb/common/vibe_mobile_host_channel.dart';
+import 'package:flutter_hbb/common.dart'
+    show isAndroid, isIOS, mainGetLocalBoolOptionSync;
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/consts.dart' show kOptionEnablePortForwardMux;
 import 'package:flutter_hbb/generated_bridge.dart'
@@ -325,10 +327,8 @@ VibeCustomPortParseResult parseVibeCustomPortInput(String raw) {
   );
 }
 
-const MethodChannel _kVibeIosHostChannel = MethodChannel('viberemote/ios_host');
-
-/// Strict allowlist check for iOS in-app `SFSafariViewController` preview URLs
-/// (`docs/viberemote/ios/spec.md` §3.1, mirrored in `VibeIosSafariPresenter.swift`):
+/// Strict allowlist check for mobile in-app browser preview URLs
+/// (`docs/viberemote/ios/spec.md` §3.1, `docs/viberemote/android/spec.md` §3.3):
 /// - `http://127.0.0.1:<1..65535>(/.*)?` (loopback forwarded port only)
 /// - `https://<host>(:<1..65535>)?(/.*)?`
 /// Rejects embedded credentials (`user:pass@`), non-loopback plain HTTP,
@@ -364,24 +364,15 @@ Uri? parseAllowedVibeIosSafariUri(String raw) {
   return uri;
 }
 
-/// Launches an allowlisted [uri] in iOS in-app `SFSafariViewController` via the
-/// `viberemote/ios_host` MethodChannel so VibeRemote stays foregrounded and
-/// loopback port-forwarding tunnels / HMR WebSockets remain uninterrupted.
+/// Launches an allowlisted [uri] in the platform in-app browser via
+/// [VibeMobileHostChannel] (`SFSafariViewController` on iOS, allowlisted browser
+/// / Custom Tabs on Android) so loopback port-forwarding tunnels stay alive.
 Future<bool> launchVibeIosInAppSafari(
   Uri uri, {
   MethodChannel? channel,
 }) async {
   if (!isVibeIosSafariUrlAllowed(uri)) return false;
-  final targetChannel = channel ?? _kVibeIosHostChannel;
-  try {
-    final opened = await targetChannel.invokeMethod<bool>(
-      'vibeIosOpenInAppSafari',
-      <String, dynamic>{'url': uri.toString()},
-    );
-    return opened == true;
-  } catch (_) {
-    return false;
-  }
+  return VibeMobileHostChannel.openInAppBrowser(uri, channel: channel);
 }
 
 enum VibePortForwardStreamEventType { closed, msgbox }
@@ -652,6 +643,24 @@ class NativeVibePortForwardSessionAdapter
   }
 }
 
+/// Resolves the default URL launcher for [VibePortForwardTunnelController].
+///
+/// Both iOS and Android route through `launchVibeIosInAppSafari` (which enforces
+/// `isVibeIosSafariUrlAllowed` and delegates to `VibeMobileHostChannel.openInAppBrowser`).
+@visibleForTesting
+Future<bool> Function(Uri url) resolveDefaultVibePortForwardUrlLauncher({
+  bool? isIosOverride,
+  bool? isAndroidOverride,
+  MethodChannel? channel,
+}) {
+  final useMobileInAppBrowser =
+      (isIosOverride ?? isIOS) || (isAndroidOverride ?? isAndroid);
+  if (useMobileInAppBrowser) {
+    return (uri) => launchVibeIosInAppSafari(uri, channel: channel);
+  }
+  return (uri) => launchUrl(uri, mode: LaunchMode.externalApplication);
+}
+
 /// Strictly isolated port-forwarding tunnel controller scoped to a single
 /// remote desktop page.
 ///
@@ -670,10 +679,8 @@ class VibePortForwardTunnelController extends ChangeNotifier {
     Future<bool> Function(Uri url)? urlLauncher,
     UuidValue Function()? sessionIdFactory,
   })  : _adapter = adapter ?? const NativeVibePortForwardSessionAdapter(),
-        _urlLauncher = urlLauncher ??
-            (isIOS
-                ? (uri) => launchVibeIosInAppSafari(uri)
-                : (uri) => launchUrl(uri, mode: LaunchMode.externalApplication)),
+        _urlLauncher =
+            urlLauncher ?? resolveDefaultVibePortForwardUrlLauncher(),
         _sessionIdFactory = sessionIdFactory ?? (() => const Uuid().v4obj());
 
   final String peerId;

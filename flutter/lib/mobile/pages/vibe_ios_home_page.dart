@@ -14,6 +14,7 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_takeover_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/common/vibe_mobile_host_channel.dart';
 import 'package:flutter_hbb/common/vibe_port_forward_controller.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -79,65 +80,31 @@ typedef VibeIosConnectWithTakeoverCallback = Future<void> Function(
   bool takeoverActiveSession,
 });
 
-/// Native iOS MethodChannel bridge (`viberemote/ios_host`) aligned with
-/// `docs/viberemote/ios/spec.md` §3.1.
+/// Native mobile MethodChannel bridge (`viberemote/ios_host` on iOS,
+/// `viberemote/android_host` on Android) delegating to [VibeMobileHostChannel].
 class VibeIosHostBridge {
   VibeIosHostBridge._();
 
-  static const MethodChannel channel = MethodChannel('viberemote/ios_host');
+  static MethodChannel get channel => VibeMobileHostChannel.hostChannel;
 
-  static Future<bool> openAppSettings() async {
-    try {
-      final opened = await channel.invokeMethod<bool>('openAppSettings');
-      return opened == true;
-    } catch (_) {
-      return false;
-    }
+  static Future<bool> openAppSettings() {
+    return VibeMobileHostChannel.openAppSettings();
   }
 
   static Future<bool> openInAppSafari(Uri uri) {
-    return launchVibeIosInAppSafari(uri, channel: channel);
+    return launchVibeIosInAppSafari(uri);
   }
 
-  static Future<bool> shareFile(String path) async {
-    final trimmed = path.trim();
-    if (trimmed.isEmpty) return false;
-    try {
-      final shared = await channel.invokeMethod<bool>(
-        'vibeIosShareFile',
-        <String, dynamic>{'path': trimmed},
-      );
-      return shared == true;
-    } catch (_) {
-      return false;
-    }
+  static Future<bool> shareFile(String path) {
+    return VibeMobileHostChannel.shareLocalFile(path);
   }
 
-  static Future<String?> consumePendingLaunchUrl() async {
-    try {
-      final raw =
-          await channel.invokeMethod<String>('consumePendingLaunchUrl');
-      final trimmed = raw?.trim() ?? '';
-      return trimmed.isEmpty ? null : trimmed;
-    } catch (_) {
-      return null;
-    }
+  static Future<String?> consumePendingLaunchUrl() {
+    return VibeMobileHostChannel.consumePendingLaunchUrl();
   }
 
   static void setOnOpenUrlHandler(ValueChanged<String>? handler) {
-    if (handler == null) {
-      channel.setMethodCallHandler(null);
-      return;
-    }
-    channel.setMethodCallHandler((call) async {
-      if (call.method == 'onOpenUrl') {
-        final raw = call.arguments?.toString().trim() ?? '';
-        if (raw.isNotEmpty) {
-          handler(raw);
-        }
-      }
-      return null;
-    });
+    VibeMobileHostChannel.setOnOpenUrlHandler(handler);
   }
 }
 

@@ -10,15 +10,11 @@ package com.carriez.flutter_hbb
 import ffi.FFI
 
 import android.app.Activity
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.ServiceConnection
-import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Build
-import android.os.IBinder
 import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -26,13 +22,10 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
 import android.media.MediaCodecList
-import android.media.MediaFormat
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
-import android.util.DisplayMetrics
-import androidx.annotation.RequiresApi
 import org.json.JSONArray
 import org.json.JSONObject
 import io.flutter.embedding.android.FlutterActivity
@@ -52,7 +45,8 @@ class MainActivity : FlutterActivity() {
 
     private val channelTag = "mChannel"
     private val logTag = "mMainActivity"
-    private var mainService: MainService? = null
+    private var localMethodChannel: MethodChannel? = null
+    private var vibeAndroidHostChannel: VibeAndroidHostChannel? = null
     private sealed class PendingPicker {
         data class ImportFiles(val result: MethodChannel.Result) : PendingPicker()
         data class ExportFile(val source: File, val result: MethodChannel.Result) : PendingPicker()
@@ -77,16 +71,19 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        if (MainService.isReady) {
-            Intent(activity, MainService::class.java).also {
-                bindService(it, serviceConnection, Context.BIND_AUTO_CREATE)
-            }
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        val channel = MethodChannel(messenger, channelTag)
+        localMethodChannel = channel
+        flutterMethodChannel = channel
+        initFlutterChannel(channel)
+        vibeAndroidHostChannel?.dispose()
+        vibeAndroidHostChannel = VibeAndroidHostChannel(
+            activity = this,
+            messenger = messenger,
+            onRequestMediaProjection = { requestMediaProjection() },
+        ).also { channel ->
+            channel.handleIncomingIntent(intent, isWarmLaunch = false)
         }
-        flutterMethodChannel = MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            channelTag
-        )
-        initFlutterChannel(flutterMethodChannel!!)
         thread {
             try {
                 setCodecInfo()
@@ -94,6 +91,12 @@ class MainActivity : FlutterActivity() {
                 Log.e("MainActivity", "Failed to setCodecInfo: ${e.message}", e)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        vibeAndroidHostChannel?.handleIncomingIntent(intent, isWarmLaunch = true)
     }
 
     override fun onResume() {
@@ -105,6 +108,7 @@ class MainActivity : FlutterActivity() {
                 mapOf("name" to "input", "value" to inputPer.toString())
             )
         }
+        VibeAndroidHostChannel.emitHostStateChanged()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -282,68 +286,35 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         documentPicker.close()
+        vibeAndroidHostChannel?.dispose()
+        vibeAndroidHostChannel = null
+        localMethodChannel?.setMethodCallHandler(null)
+        if (Companion.flutterMethodChannel === localMethodChannel) {
+            Companion.flutterMethodChannel = null
+        }
+        localMethodChannel = null
         Log.e(logTag, "onDestroy")
         // The process can outlive the UI whenever something keeps it alive:
-        // MainService, or the accessibility InputService on its own. Only the
-        // former gets onTaskRemoved, so close outgoing sessions here too,
+        // VibeForegroundService, or the accessibility InputService on its own.
+        // Only the former gets onTaskRemoved, so close outgoing sessions here too,
         // otherwise a session survives with no UI left to close it.
         // `isFinishing` distinguishes the user really leaving from a destroy
         // for recreation (configuration change, "don't keep activities"),
         // which must not tear down a live session.
         if (isFinishing) {
             FFI.closeAllSessions()
-        }
-        mainService?.let {
-            unbindService(serviceConnection)
+            VibeForegroundService.releaseRole(VibeForegroundService.ROLE_CLIENT_SESSION)
         }
         super.onDestroy()
-    }
-
-    private val serviceConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            Log.d(logTag, "onServiceConnected")
-            val binder = service as MainService.LocalBinder
-            mainService = binder.getService()
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            Log.d(logTag, "onServiceDisconnected")
-            mainService = null
-        }
     }
 
     private fun initFlutterChannel(flutterMethodChannel: MethodChannel) {
         flutterMethodChannel.setMethodCallHandler { call, result ->
             if (documentPicker.handle(call, result)) return@setMethodCallHandler
-            // make sure result will be invoked, otherwise flutter will await forever
+            // `mChannel` is restricted to SAF file transfer, `sync_app_dir`, and
+            // AndroidPermissionManager runtime/settings callbacks. Host/client native
+            // capabilities live in `VibeAndroidHostChannel` (`viberemote/android_host`).
             when (call.method) {
-                "init_service" -> {
-                    Intent(activity, MainService::class.java).also {
-                        bindService(it, serviceConnection, Context.BIND_AUTO_CREATE)
-                    }
-                    if (MainService.isReady) {
-                        result.success(false)
-                        return@setMethodCallHandler
-                    }
-                    requestMediaProjection()
-                    result.success(true)
-                }
-                "start_capture" -> {
-                    mainService?.let {
-                        result.success(it.startCapture())
-                    } ?: let {
-                        result.success(false)
-                    }
-                }
-                "stop_service" -> {
-                    Log.d(logTag, "Stop service")
-                    mainService?.let {
-                        it.destroy()
-                        result.success(true)
-                    } ?: let {
-                        result.success(false)
-                    }
-                }
                 "check_permission" -> {
                     if (call.arguments is String) {
                         result.success(isSystemPermissionGranted(context, call.arguments as String))
@@ -381,63 +352,6 @@ class MainActivity : FlutterActivity() {
                     } else {
                         result.success(false)
                     }
-                }
-                "check_video_permission" -> {
-                    mainService?.let {
-                        result.success(it.checkMediaPermission())
-                    } ?: let {
-                        result.success(false)
-                    }
-                }
-                "check_service" -> {
-                    Companion.flutterMethodChannel?.invokeMethod(
-                        "on_state_changed",
-                        mapOf("name" to "input", "value" to InputService.isOpen.toString())
-                    )
-                    Companion.flutterMethodChannel?.invokeMethod(
-                        "on_state_changed",
-                        mapOf("name" to "media", "value" to MainService.isReady.toString())
-                    )
-                    result.success(true)
-                }
-                "stop_input" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        InputService.ctx?.disableSelf()
-                    } else {
-                        InputService.ctx = null
-                        Companion.flutterMethodChannel?.invokeMethod(
-                            "on_state_changed",
-                            mapOf("name" to "input", "value" to InputService.isOpen.toString())
-                        )
-                    }
-                    result.success(true)
-                }
-                "cancel_notification" -> {
-                    if (call.arguments is Int) {
-                        val id = call.arguments as Int
-                        mainService?.cancelNotification(id)
-                    } else {
-                        result.success(true)
-                    }
-                }
-                "enable_soft_keyboard" -> {
-                    // https://blog.csdn.net/hanye2020/article/details/105553780
-                    if (call.arguments as Boolean) {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
-                    } else {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
-                    }
-                    result.success(true)
-
-                }
-                "try_sync_clipboard" -> {
-                    result.success(true)
-                }
-                GET_START_ON_BOOT_OPT -> {
-                    result.success(false)
-                }
-                SET_START_ON_BOOT_OPT -> {
-                    result.success(false)
                 }
                 SYNC_APP_DIR_CONFIG_PATH -> {
                     if (call.arguments is String) {
@@ -689,11 +603,8 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
-                GET_VALUE -> {
-                    result.success(false)
-                }
                 else -> {
-                    result.error("-1", "No such method", null)
+                    result.notImplemented()
                 }
             }
         }
@@ -998,18 +909,5 @@ class MainActivity : FlutterActivity() {
         result.put("h", h)
         result.put("codecs", codecArray)
         FFI.setCodecInfo(result.toString())
-    }
-
-    override fun onStop() {
-        super.onStop()
-        val disableFloatingWindow = FFI.getLocalOption("disable-floating-window") == "Y"
-        if (!disableFloatingWindow && MainService.isReady) {
-            startService(Intent(this, FloatingWindowService::class.java))
-        }
-    }
-
-    override fun onStart() {
-        super.onStart()
-        stopService(Intent(this, FloatingWindowService::class.java))
     }
 }

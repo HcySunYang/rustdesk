@@ -2263,12 +2263,32 @@ pub fn main_get_data_dir_ios(app_dir: String) -> SyncReturn<String> {
     SyncReturn(data_dir.to_string_lossy().to_string())
 }
 
-pub fn main_stop_service() {
-    #[cfg(target_os = "android")]
-    {
+#[cfg(target_os = "android")]
+fn stop_android_host_service() {
+    let app_dir_ready = config::APP_DIR
+        .read()
+        .map(|d| !d.is_empty())
+        .unwrap_or(false);
+    if app_dir_ready {
         config::Config::set_option("stop-service".into(), "Y".into());
+    } else {
+        log::debug!("stopService skipped config update: APP_DIR not initialized");
+    }
+    let closed = crate::ui_cm_interface::close_all();
+    if closed > 0 {
+        log::info!(
+            "stopService: closed {} active incoming connection(s)",
+            closed
+        );
+    }
+    if app_dir_ready {
         crate::rendezvous_mediator::RendezvousMediator::restart();
     }
+}
+
+pub fn main_stop_service() {
+    #[cfg(target_os = "android")]
+    stop_android_host_service();
 }
 
 pub fn main_start_service() {
@@ -2877,14 +2897,14 @@ pub fn main_get_common(key: String) -> String {
     } else if let Some(ts_val) = crate::vibe_p2p::tailscale::handle_get_common(&key) {
         return ts_val;
     } else if key == "kvm_get_state" {
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         return crate::vibe_kvm::get_state_json();
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         return "{}".to_owned();
     } else if key == "kvm_get_local_displays" {
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         return crate::vibe_kvm::get_local_displays_json();
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         return "[]".to_owned();
     } else if key == "desk_sync_get_state" {
         #[cfg(target_os = "macos")]
@@ -3126,7 +3146,7 @@ pub fn main_set_common(_key: String, _value: String) {
         return;
     }
 
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     match _key.as_str() {
         "kvm_start" => {
             crate::vibe_kvm::cmd_start(&_value);
@@ -3342,15 +3362,25 @@ pub mod server_side {
         home_dir: JString,
         custom_client_config: JString,
     ) {
+        if !crate::server::try_claim_android_server_start() {
+            log::info!("startServer skipped: host server already running in this process");
+            return;
+        }
         log::debug!("startServer from jvm");
-        // Started at boot, the service runs without the Flutter side and its `initialize`.
+        // Started on demand by VibeForegroundService; initialize sodium & paths once.
         crate::common::init_sodium();
         let mut env = env;
         if let Ok(app_dir) = env.get_string(&app_dir) {
-            *config::APP_DIR.write().unwrap() = app_dir.into();
+            let app_dir: String = app_dir.into();
+            if !app_dir.is_empty() {
+                *config::APP_DIR.write().unwrap() = app_dir;
+            }
         }
         if let Ok(home_dir) = env.get_string(&home_dir) {
-            *config::APP_HOME_DIR.write().unwrap() = home_dir.into();
+            let home_dir: String = home_dir.into();
+            if !home_dir.is_empty() {
+                *config::APP_HOME_DIR.write().unwrap() = home_dir;
+            }
         }
         #[cfg(not(debug_assertions))]
         crate::platform::android_log::initialize();
@@ -3366,9 +3396,23 @@ pub mod server_side {
     #[no_mangle]
     pub unsafe extern "system" fn Java_ffi_FFI_startService(_env: JNIEnv, _class: JClass) {
         log::debug!("startService from jvm");
+        let app_dir_ready = config::APP_DIR
+            .read()
+            .map(|d| !d.is_empty())
+            .unwrap_or(false);
+        if !app_dir_ready {
+            log::debug!("startService skipped: APP_DIR not initialized");
+            return;
+        }
         config::Config::set_option("stop-service".into(), "".into());
         crate::rendezvous_mediator::reset_needs_deploy_notification();
         crate::rendezvous_mediator::RendezvousMediator::restart();
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_ffi_FFI_stopService(_env: JNIEnv, _class: JClass) {
+        log::debug!("stopService from jvm");
+        super::stop_android_host_service();
     }
 
     #[no_mangle]

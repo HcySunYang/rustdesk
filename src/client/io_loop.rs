@@ -38,28 +38,28 @@ const WEBRTC_SUSPECT_GRACE: Duration = Duration::from_secs(3);
 // about every 2s, so this is several missed pings, and matches the 8s WebRTC arrives at.
 const KCP_PEER_SILENCE_LIMIT: Duration = Duration::from_secs(8);
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 const IOS_DOWNLINK_CLIPBOARD_MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 const IOS_DOWNLINK_CLIPBOARD_MAX_PNG_BYTES: usize = 12 * 1024 * 1024;
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 const IOS_DOWNLINK_CLIPBOARD_PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum IosDownlinkClipboard {
     Text(String),
     ImagePngBase64(String),
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 enum IosDownlinkTextOutcome {
     Empty,
     Valid(String),
     InvalidOrOversized,
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 fn decode_ios_downlink_text(cb: &Clipboard) -> IosDownlinkTextOutcome {
     let raw: std::borrow::Cow<'_, [u8]> = if cb.compress {
         let decompressed = hbb_common::compress::decompress(&cb.content);
@@ -88,7 +88,7 @@ fn decode_ios_downlink_text(cb: &Clipboard) -> IosDownlinkTextOutcome {
     }
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 fn parse_ios_downlink_clipboard(cb: &Clipboard) -> Option<IosDownlinkClipboard> {
     use hbb_common::base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 
@@ -124,7 +124,7 @@ fn parse_ios_downlink_clipboard(cb: &Clipboard) -> Option<IosDownlinkClipboard> 
     }
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 fn parse_ios_downlink_multi_clipboards(mcb: &MultiClipboards) -> Option<IosDownlinkClipboard> {
     let mut saw_non_empty_text = false;
     for cb in &mcb.clipboards {
@@ -2990,7 +2990,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.initial_clipboard_pending = false;
                             update_clipboard(vec![cb], ClipboardSide::Client);
                         }
-                        #[cfg(target_os = "ios")]
+                        #[cfg(any(target_os = "ios", target_os = "android"))]
                         {
                             if let Some(downlink) = parse_ios_downlink_clipboard(&cb) {
                                 match downlink {
@@ -3003,8 +3003,6 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             }
                         }
-                        #[cfg(target_os = "android")]
-                        crate::clipboard::handle_msg_clipboard(cb);
                     }
                 }
                 Some(message::Union::MultiClipboards(_mcb)) => {
@@ -3030,7 +3028,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.initial_clipboard_pending = false;
                             update_clipboard(_mcb.clipboards, ClipboardSide::Client);
                         }
-                        #[cfg(target_os = "ios")]
+                        #[cfg(any(target_os = "ios", target_os = "android"))]
                         {
                             if let Some(downlink) = parse_ios_downlink_multi_clipboards(&_mcb) {
                                 match downlink {
@@ -3043,8 +3041,6 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             }
                         }
-                        #[cfg(target_os = "android")]
-                        crate::clipboard::handle_msg_multi_clipboards(_mcb);
                     }
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
